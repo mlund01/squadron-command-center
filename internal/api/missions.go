@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -12,8 +13,15 @@ import (
 
 	"commander/internal/auth"
 	"commander/internal/controlplane"
+	"commander/internal/executionauth"
 	"commander/internal/hub"
 )
+
+type mcpExecutionGrantIssuer interface {
+	IssueMCPExecutionGrant(context.Context, string, controlplane.MCPIdentity, string, []string) (string, error)
+	BindMCPExecutionGrant(context.Context, string, string) error
+	RevokeMCPExecutionGrant(context.Context, string) error
+}
 
 const proxyTimeout = 30 * time.Second
 
@@ -89,16 +97,38 @@ func handleRunMission(h missionRunProxy, stores ...AuthorizationStore) http.Hand
 		}
 
 		runAs := ""
+		identity := controlplane.MCPIdentity{}
 		if actorServicePrincipal != "" {
 			runAs = "service_principal:" + actorServicePrincipal
+			identity = controlplane.MCPIdentity{Kind: "service_principal", ID: actorServicePrincipal}
 		} else if actor.ID != "" {
 			runAs = "user:" + actor.ID
+			identity = controlplane.MCPIdentity{Kind: "user", ID: actor.ID}
 		}
-		req, err := protocol.NewRequest(protocol.TypeRunMission, &protocol.RunMissionPayload{
-			MissionName: missionName,
-			Inputs:      body.Inputs,
-			RunAs:       runAs,
-		})
+		var executionGrant string
+		var grantStore mcpExecutionGrantIssuer
+		grantLaunched := false
+		if len(stores) > 0 && identity.Kind != "" {
+			grantStore, _ = stores[0].(mcpExecutionGrantIssuer)
+			if grantStore != nil {
+				connections := executionauth.MissionMCPConnections(instance.Config, missionName)
+				grant, grantErr := grantStore.IssueMCPExecutionGrant(r.Context(), instance.WorkspaceID, identity, "mission", connections)
+				if grantErr != nil {
+					writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "execution authorization unavailable"})
+					return
+				}
+				executionGrant = grant
+				defer func() {
+					if !grantLaunched {
+						_ = grantStore.RevokeMCPExecutionGrant(r.Context(), executionGrant)
+					}
+				}()
+			}
+		}
+		req, err := protocol.NewRequest(protocol.TypeRunMission, &struct {
+			protocol.RunMissionPayload
+			ExecutionGrant string `json:"executionGrant,omitempty"`
+		}{RunMissionPayload: protocol.RunMissionPayload{MissionName: missionName, Inputs: body.Inputs, RunAs: runAs}, ExecutionGrant: executionGrant})
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -119,6 +149,12 @@ func handleRunMission(h missionRunProxy, stores ...AuthorizationStore) http.Hand
 		if !ack.Accepted {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": ack.Reason})
 			return
+		}
+		grantLaunched = true
+		if grantStore != nil {
+			if err := grantStore.BindMCPExecutionGrant(r.Context(), executionGrant, ack.MissionID); err != nil {
+				log.Printf("bind MCP execution grant: %v", err)
+			}
 		}
 		if len(stores) > 0 && stores[0] != nil && instance.WorkspaceID != "" && actor.ID != "" && !runAsServicePrincipal {
 			if err := stores[0].RecordMissionRunActor(r.Context(), actor, instance.WorkspaceID, ack.MissionID, missionName); err != nil {

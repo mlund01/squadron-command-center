@@ -1,6 +1,7 @@
-# fly.toml — Fly.io app configuration for Commander.
-# When deploying via the Launch button, Fly will prompt you to pick an app
-# name and region; this file supplies the rest.
+# Sample Fly.io ingress configuration. Provision PostgreSQL and required
+# COMMAND_CENTER_* secrets before deploying. Public HTTPS is enforced here;
+# verify the proxy-to-application hop is within a trusted local boundary or
+# encrypted before enrolling remote workers.
 
 primary_region = "iad"
 
@@ -12,6 +13,13 @@ primary_region = "iad"
   auto_stop_machines = "off"
   auto_start_machines = false
   min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "20s"
+    interval = "15s"
+    method = "GET"
+    path = "/readyz"
+    timeout = "5s"
 
 [[vm]]
   size = "shared-cpu-1x"

@@ -14,13 +14,30 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version-file: go.mod
 
-      - name: Create web dist placeholder
-        run: mkdir -p web/dist && echo "placeholder" > web/dist/index.html
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build web assets
+        run: cd web && npm ci && npm run build
 
       - name: Build
         run: go build ./...
 
       - name: Run tests
         run: go test ./...
+
+      - name: Build deployment image
+        run: docker build -t command-center:ci .
+
+      - name: Confirm image fails closed without deployment config
+        run: |
+          set +e
+          output="$(docker run --rm command-center:ci 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$output"
+          test "$status" -ne 0
+          printf '%s\n' "$output" | grep -q 'control-plane mode requires:'

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { Fragment, useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   ArrowLeft,
@@ -22,12 +22,14 @@ import {
   ShieldCheck,
   ScrollText,
   Target,
+  TriangleAlert,
   UsersRound,
   WifiOff,
+  X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { Link, NavLink, Outlet, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { getCurrentUser, listWorkspaces } from '@/api/client';
+import { dismissConnectorAuthorizationAlert, getCurrentUser, listConnectorAuthorizationAlerts, listWorkspaces } from '@/api/client';
 import type { Workspace } from '@/api/types';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { Button } from '@/components/ui/button';
@@ -49,6 +51,7 @@ type NavigationItem = {
   label: string;
   to: string;
   end?: boolean;
+  dividerBefore?: boolean;
 };
 
 export function AppShell({ context }: { context: AppContext }) {
@@ -139,8 +142,24 @@ export function AppShell({ context }: { context: AppContext }) {
       </main>
 
       {context === 'workspace' && workspace && workspace.worker?.status !== 'connected' && <WorkspaceOfflineNotice workspace={workspace} />}
+      {user.data && <ConnectorAuthorizationNotice />}
     </div>
   );
+}
+
+function ConnectorAuthorizationNotice() {
+  const queryClient = useQueryClient();
+  const alerts = useQuery({ queryKey: ['connector-authorization-alerts'], queryFn: listConnectorAuthorizationAlerts, refetchInterval: 30_000 });
+  const dismiss = useMutation({ mutationFn: dismissConnectorAuthorizationAlert, onSuccess: () => queryClient.invalidateQueries({ queryKey: ['connector-authorization-alerts'] }) });
+  const alert = alerts.data?.[0];
+  if (!alert) return null;
+  const target = alert.identityKind === 'service_principal' ? `/service-principals/${alert.identityId}` : '/profile';
+  const link = `${target}?connectWorkspace=${encodeURIComponent(alert.workspaceId)}&connectName=${encodeURIComponent(alert.connectionName)}`;
+  return <aside aria-live="polite" className="fixed right-4 top-16 z-50 flex w-[calc(100%-2rem)] max-w-sm items-start gap-3 rounded-lg border bg-popover p-4 text-popover-foreground shadow-xl md:right-6" role="status">
+    <span className="grid size-8 shrink-0 place-items-center rounded-full bg-amber-500/10"><TriangleAlert className="size-4 text-amber-700 dark:text-amber-300" /></span>
+    <div className="min-w-0 flex-1"><p className="text-xs font-semibold">Scheduled run blocked</p><p className="mt-1 text-[10px] leading-4 text-muted-foreground">{alert.missionName}: {alert.message}</p><Button asChild className="mt-3 h-7 px-2.5 text-[10px]" variant="outline"><Link to={link}>Manage authorization<ChevronRight className="size-3" /></Link></Button></div>
+    <Button aria-label="Dismiss connector authorization alert" disabled={dismiss.isPending} onClick={() => dismiss.mutate(alert.id)} size="icon" variant="ghost"><X className="size-3.5" /></Button>
+  </aside>;
 }
 
 function Sidebar({
@@ -179,9 +198,9 @@ function Sidebar({
         { icon: CircleHelp, label: 'Human input', to: `${workspaceBase}/human-input` },
         { icon: Cable, label: 'Connections', to: `${workspaceBase}/connections` },
         { icon: Plug, label: 'Plugins', to: `${workspaceBase}/plugins` },
-        { icon: FileCog, label: 'Config', to: `${workspaceBase}/config` },
+        { icon: FileCog, label: 'Shared Resources', to: `${workspaceBase}/config` },
         { icon: Settings2, label: 'Settings', to: `${workspaceBase}/settings` },
-        { icon: ShieldCheck, label: 'Admin', to: '/settings' },
+        { icon: ShieldCheck, label: 'Admin', to: '/settings', dividerBefore: true },
       ];
 
   return (
@@ -194,7 +213,8 @@ function Sidebar({
       <WorkspaceSwitcher collapsed={collapsed} onNavigate={onNavigate} workspace={workspace} workspaces={workspaces} />
 
       <nav className="mt-3 grid gap-0">
-        {navigation.map((item) => (
+        {navigation.map((item) => <Fragment key={item.to}>
+          {item.dividerBefore && <div aria-label="Account administration" className={cn('my-2 border-t border-border', collapsed ? 'mx-1' : 'mx-2')} role="separator" />}
           <NavLink
             aria-label={collapsed ? item.label : undefined}
             className={({ isActive }) => cn(
@@ -203,7 +223,6 @@ function Sidebar({
               isActive && 'bg-accent text-accent-foreground',
             )}
             end={item.end}
-            key={item.to}
             onClick={onNavigate}
             title={collapsed ? item.label : undefined}
             to={item.to}
@@ -211,7 +230,7 @@ function Sidebar({
             <item.icon className="size-4" />
             {!collapsed && item.label}
           </NavLink>
-        ))}
+        </Fragment>)}
       </nav>
 
       <div className="mt-auto space-y-2 border-t pt-3">

@@ -56,7 +56,7 @@ export function WorkspacePage() {
               <span className="capitalize text-foreground">{status}</span>
             </div>
             {workspace.worker?.lastSeenAt && <p className="text-xs text-muted-foreground">Last seen {new Date(workspace.worker.lastSeenAt).toLocaleString()}</p>}
-            {workspace.worker ? (
+            {workspace.worker && workspace.worker.status !== 'revoked' ? (
               <Button onClick={() => setConnectionOpen(true)} size="sm" variant="outline">Connection details</Button>
             ) : (
               <Button disabled={provision.isPending} onClick={() => provision.mutate(workspace)} size="sm">{provision.isPending ? 'Provisioning…' : 'Connect runner'}</Button>

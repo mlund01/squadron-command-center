@@ -17,5 +17,6 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/commander .
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/commander /commander
+ENV COMMAND_CENTER_MODE=control-plane
 EXPOSE 8080
 ENTRYPOINT ["/commander", "-addr", ":8080"]

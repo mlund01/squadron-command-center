@@ -2,9 +2,12 @@ package mcptools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/client/transport"
@@ -64,5 +67,35 @@ func TestListReportsRetiredEndpoint(t *testing.T) {
 	_, err := listWithClient(context.Background(), testServer.URL+"/sse", nil, testServer.Client())
 	if !errors.Is(err, ErrEndpointNotFound) {
 		t.Fatalf("retired endpoint error = %v, want ErrEndpointNotFound", err)
+	}
+}
+
+func TestCallProxiesStaticHeaderWithoutReturningCredential(t *testing.T) {
+	mcpServer := server.NewMCPServer("static-test", "1.0", server.WithToolCapabilities(false))
+	mcpServer.AddTool(mcp.NewTool("read_status", mcp.WithDescription("Read status")), func(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if request.Params.Name != "read_status" {
+			return mcp.NewToolResultError("unexpected tool"), nil
+		}
+		return mcp.NewToolResultText("status: ready"), nil
+	})
+	stream := server.NewStreamableHTTPServer(mcpServer)
+	var requests atomic.Int32
+	testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("X-API-Key") != "private-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		stream.ServeHTTP(w, r)
+	}))
+	defer testServer.Close()
+
+	result, err := callWithClient(context.Background(), testServer.URL, map[string]string{"X-API-Key": "private-key"}, "read_status", nil, nil, testServer.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil || !strings.Contains(string(encoded), "status: ready") || strings.Contains(string(encoded), "private-key") || requests.Load() < 2 {
+		t.Fatalf("static proxy result=%s, requests=%d, err=%v", encoded, requests.Load(), err)
 	}
 }

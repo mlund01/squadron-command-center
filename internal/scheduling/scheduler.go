@@ -2,13 +2,17 @@ package scheduling
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
 	"time"
 
 	"commander/internal/controlplane"
+	"commander/internal/executionauth"
 	"commander/internal/hub"
+	"commander/internal/mcptools"
+	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mlund01/squadron-wire/protocol"
 	"github.com/robfig/cron/v3"
 )
@@ -24,6 +28,20 @@ type Store interface {
 	CanRunMissionServicePrincipal(context.Context, string, string, string) (bool, error)
 	RecordMissionRunActor(context.Context, controlplane.User, string, string, string) error
 	RecordMissionRunServicePrincipal(context.Context, string, string, string, string) error
+}
+
+type executionGrantStore interface {
+	IssueMCPExecutionGrant(context.Context, string, controlplane.MCPIdentity, string, []string) (string, error)
+	BindMCPExecutionGrant(context.Context, string, string) error
+	RevokeMCPExecutionGrant(context.Context, string) error
+}
+
+type credentialPreflightStore interface {
+	LoadActiveMCPConnectionCredential(context.Context, string, string, controlplane.MCPIdentity, string) (controlplane.MCPConnectionCredential, controlplane.MCPSecretMaterial, error)
+}
+
+type connectorAlertStore interface {
+	RecordBlockedConnectorSchedule(context.Context, controlplane.MissionSchedule, string, string) error
 }
 
 type missionDispatcher interface {
@@ -143,10 +161,57 @@ func (s *Scheduler) dispatch(schedule controlplane.MissionSchedule) (string, str
 	}
 
 	runAs := "user:" + user.ID
+	identity := controlplane.MCPIdentity{Kind: "user", ID: user.ID}
 	if schedule.RunAsServicePrincipalID != nil {
 		runAs = "service_principal:" + *schedule.RunAsServicePrincipalID
+		identity = controlplane.MCPIdentity{Kind: "service_principal", ID: *schedule.RunAsServicePrincipalID}
 	}
-	req, err := protocol.NewRequest(protocol.TypeRunMission, &protocol.RunMissionPayload{MissionName: schedule.MissionName, Inputs: schedule.Inputs, RunAs: runAs})
+	connections := executionauth.MissionMCPConnections(instance.Config, schedule.MissionName)
+	if credentialStore, ok := s.store.(credentialPreflightStore); ok {
+		for _, connection := range instance.Config.Plugins {
+			if connection.Kind != "mcp" || !containsConnection(connections, connection.Name) {
+				continue
+			}
+			credential, material, err := credentialStore.LoadActiveMCPConnectionCredential(s.ctx, schedule.WorkspaceID, connection.Name, identity, connection.Path)
+			switch {
+			case err == nil:
+				if credential.Method == "authorization_code" && credential.AccessExpiresAt != nil && credential.AccessExpiresAt.Before(time.Now().Add(45*time.Second)) && material.RefreshToken == "" {
+					return s.blockConnectorSchedule(schedule, connection.Name, "Reconnect "+connection.Name+" for the scheduled identity")
+				}
+			case errors.Is(err, controlplane.ErrMCPCredentialNeedsAction), errors.Is(err, controlplane.ErrMCPConnectionChanged):
+				return s.blockConnectorSchedule(schedule, connection.Name, "Reconnect "+connection.Name+" for the scheduled identity")
+			case errors.Is(err, controlplane.ErrMCPCredentialNotFound):
+				// A public MCP server may accept anonymous calls. Only a definite
+				// authorization challenge should block an unattended run.
+				probeCtx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+				_, probeErr := mcptools.List(probeCtx, connection.Path, nil)
+				cancel()
+				if errors.Is(probeErr, transport.ErrUnauthorized) {
+					return s.blockConnectorSchedule(schedule, connection.Name, "Authorize "+connection.Name+" for the scheduled identity")
+				}
+			case err != nil:
+				return "failed", "Connector authorization status is unavailable"
+			}
+		}
+	}
+	var grant string
+	grantStore, _ := s.store.(executionGrantStore)
+	if grantStore != nil {
+		issued, err := grantStore.IssueMCPExecutionGrant(s.ctx, schedule.WorkspaceID, identity, "mission", connections)
+		if err != nil {
+			return "failed", "execution authorization unavailable"
+		}
+		grant = issued
+		defer func() {
+			if grant != "" {
+				_ = grantStore.RevokeMCPExecutionGrant(context.Background(), grant)
+			}
+		}()
+	}
+	req, err := protocol.NewRequest(protocol.TypeRunMission, &struct {
+		protocol.RunMissionPayload
+		ExecutionGrant string `json:"executionGrant,omitempty"`
+	}{RunMissionPayload: protocol.RunMissionPayload{MissionName: schedule.MissionName, Inputs: schedule.Inputs, RunAs: runAs}, ExecutionGrant: grant})
 	if err != nil {
 		return "failed", err.Error()
 	}
@@ -161,6 +226,12 @@ func (s *Scheduler) dispatch(schedule controlplane.MissionSchedule) (string, str
 	if !ack.Accepted {
 		return "failed", ack.Reason
 	}
+	if grantStore != nil {
+		if err := grantStore.BindMCPExecutionGrant(s.ctx, grant, ack.MissionID); err != nil {
+			log.Printf("scheduling: bind execution grant: %v", err)
+		}
+		grant = ""
+	}
 	if schedule.RunAsUserID != nil {
 		if err := s.store.RecordMissionRunActor(s.ctx, user, schedule.WorkspaceID, ack.MissionID, schedule.MissionName); err != nil {
 			log.Printf("scheduling: record user actor: %v", err)
@@ -171,4 +242,22 @@ func (s *Scheduler) dispatch(schedule controlplane.MissionSchedule) (string, str
 		}
 	}
 	return "started", ""
+}
+
+func containsConnection(names []string, name string) bool {
+	for _, candidate := range names {
+		if candidate == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Scheduler) blockConnectorSchedule(schedule controlplane.MissionSchedule, connectionName, message string) (string, string) {
+	if alerts, ok := s.store.(connectorAlertStore); ok {
+		if err := alerts.RecordBlockedConnectorSchedule(s.ctx, schedule, connectionName, message); err != nil {
+			log.Printf("scheduling: record connector authorization alert: %v", err)
+		}
+	}
+	return "failed", message
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -14,14 +15,17 @@ import (
 	"commander/internal/hub"
 	"commander/internal/keepalive"
 	"commander/internal/scheduling"
+	"commander/internal/workeraccess"
 )
 
 // Server is the main HTTP server that serves the React frontend,
 // REST API, and WebSocket endpoint.
 type Server struct {
-	httpServer *http.Server
-	hub        *hub.Hub
-	scheduler  *scheduling.Scheduler
+	httpServer       *http.Server
+	hub              *hub.Hub
+	scheduler        *scheduling.Scheduler
+	revocationStore  *controlplane.Store
+	revocationCancel context.CancelFunc
 }
 
 // New creates a new Server listening on the given address.
@@ -29,10 +33,21 @@ type Server struct {
 // ka is an optional KeepAlive for managed lifecycle (nil to disable).
 // authProv is an optional OIDC auth provider; when non-nil, all non-/ws
 // traffic is gated behind a login cookie.
-func New(addr string, webFS fs.FS, allowConfigEdit bool, ka *keepalive.KeepAlive, authProv *auth.Provider, publicURL string, controlStore *controlplane.Store) (*Server, error) {
+func New(addr string, webFS fs.FS, allowConfigEdit bool, ka *keepalive.KeepAlive, authProv *auth.Provider, publicURL string, controlStore *controlplane.Store, masterKey []byte) (*Server, error) {
 	h := hub.New(allowConfigEdit)
+	var workerAccess *workeraccess.Service
 	if controlStore != nil {
 		h = hub.New(allowConfigEdit, controlStore)
+		if strings.HasPrefix(publicURL, "https://") {
+			var err error
+			workerAccess, err = workeraccess.NewService(controlStore, masterKey, publicURL)
+			if err != nil {
+				return nil, fmt.Errorf("worker access: %w", err)
+			}
+			h.SetWorkerAccess(workerAccess)
+		} else {
+			h.RejectWorkerConnections()
+		}
 	}
 
 	// Inner mux: API + SPA + (if enabled) auth endpoints. This is what gets
@@ -65,6 +80,12 @@ func New(addr string, webFS fs.FS, allowConfigEdit bool, ka *keepalive.KeepAlive
 	})
 	coreMux := http.NewServeMux()
 	coreMux.HandleFunc("/ws", h.ServeWS)
+	if controlStore != nil {
+		if workerAccess != nil {
+			workerAccess.RegisterRoutes(coreMux, controlStore)
+			api.RegisterWorkerMCPRoutes(coreMux, h, controlStore, workerAccess)
+		}
+	}
 	coreMux.Handle("/", protectedHandler)
 	outerMux.Handle("/", claimGate(coreMux, controlStore, authProv))
 
@@ -72,13 +93,18 @@ func New(addr string, webFS fs.FS, allowConfigEdit bool, ka *keepalive.KeepAlive
 	if controlStore != nil {
 		scheduleRunner = scheduling.New(controlStore, h)
 	}
+	var revocationStore *controlplane.Store
+	if workerAccess != nil {
+		revocationStore = controlStore
+	}
 	return &Server{
 		httpServer: &http.Server{
 			Addr:    addr,
 			Handler: outerMux,
 		},
-		hub:       h,
-		scheduler: scheduleRunner,
+		hub:             h,
+		scheduler:       scheduleRunner,
+		revocationStore: revocationStore,
 	}, nil
 }
 
@@ -174,6 +200,11 @@ func spaFallback(distFS fs.FS, fileServer http.Handler) http.HandlerFunc {
 func (s *Server) Start() error {
 	s.hub.Start()
 	s.scheduler.Start()
+	if s.revocationStore != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		s.revocationCancel = cancel
+		go s.watchWorkerRevocations(ctx)
+	}
 	if err := s.httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return fmt.Errorf("listen: %w", err)
 	}
@@ -182,9 +213,27 @@ func (s *Server) Start() error {
 
 // Stop gracefully shuts down the server.
 func (s *Server) Stop() {
+	if s.revocationCancel != nil {
+		s.revocationCancel()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	s.httpServer.Shutdown(ctx)
 	s.scheduler.Stop()
 	s.hub.Stop()
+}
+
+func (s *Server) watchWorkerRevocations(ctx context.Context) {
+	for ctx.Err() == nil {
+		err := s.revocationStore.ListenWorkerRevocations(ctx, s.hub.DisconnectWorkspace)
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("worker revocation listener disconnected: %v", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
 }

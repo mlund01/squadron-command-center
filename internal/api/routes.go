@@ -54,6 +54,10 @@ func RegisterRoutes(mux *http.ServeMux, h *hub.Hub, ka *keepalive.KeepAlive, pub
 	// Server info
 	mux.HandleFunc("GET /api/info", handleInfo(publicURL))
 	if workspaceStore != nil {
+		if alertStore, ok := workspaceStore.(connectorAlertAPIStore); ok {
+			mux.HandleFunc("GET /api/me/connector-alerts", handleMyConnectorAuthorizationAlerts(alertStore))
+			mux.HandleFunc("DELETE /api/me/connector-alerts/{alertId}", handleDismissMyConnectorAuthorizationAlert(alertStore))
+		}
 		if credentialStore, ok := workspaceStore.(MCPConnectionCredentialStore); ok {
 			mux.HandleFunc("GET /api/me/mcp-connections", handleMyMCPConnections(workspaceStore, credentialStore))
 			mux.HandleFunc("DELETE /api/me/mcp-connections/{workspaceId}/{connectionName}", handleMyMCPConnection(workspaceStore, credentialStore))
@@ -66,6 +70,8 @@ func RegisterRoutes(mux *http.ServeMux, h *hub.Hub, ka *keepalive.KeepAlive, pub
 			mux.HandleFunc("GET /api/admin/service-principals/{id}/mcp-connections/{workspaceId}/{connectionName}/readiness", handleMCPOAuthReadiness(h, oauthStore, publicURL, oauthClient, true))
 			mux.HandleFunc("POST /api/me/mcp-connections/{workspaceId}/{connectionName}/authorize", handleMCPOAuthStart(h, oauthStore, publicURL, oauthClient, false))
 			mux.HandleFunc("POST /api/admin/service-principals/{id}/mcp-connections/{workspaceId}/{connectionName}/authorize", handleMCPOAuthStart(h, oauthStore, publicURL, oauthClient, true))
+			mux.HandleFunc("POST /api/me/mcp-connections/{workspaceId}/{connectionName}/connect", handleMCPDirectConnect(h, oauthStore, publicURL, oauthClient, mcptools.List, false))
+			mux.HandleFunc("POST /api/admin/service-principals/{id}/mcp-connections/{workspaceId}/{connectionName}/connect", handleMCPDirectConnect(h, oauthStore, publicURL, oauthClient, mcptools.List, true))
 			mux.HandleFunc("GET /api/mcp/oauth/callback", handleMCPOAuthCallback(oauthStore, oauthClient))
 		}
 		mux.HandleFunc("GET /api/workspaces", handleListWorkspaces(workspaceStore))
@@ -105,7 +111,7 @@ func RegisterRoutes(mux *http.ServeMux, h *hub.Hub, ka *keepalive.KeepAlive, pub
 			mux.HandleFunc("DELETE /api/workspaces/{id}/missions/{name}/schedules/{scheduleId}", requireWorkspaceRole(authorizationStore, "manager", handleMissionSchedule(scheduleStore)))
 		}
 		mux.HandleFunc("POST /api/workspaces/{id}/worker-enrollment", handleProvisionWorker(workspaceStore, publicURL))
-		mux.HandleFunc("GET /api/workspaces/{id}/worker-credential", handleRevealWorkerCredential(workspaceStore, publicURL))
+		mux.HandleFunc("POST /api/workspaces/{id}/worker-revoke", handleRevokeWorker(workspaceStore, h))
 		if adminStore, ok := workspaceStore.(AdminStore); ok {
 			mux.HandleFunc("GET /api/admin/users", handleAdminUsers(adminStore))
 			mux.HandleFunc("POST /api/admin/users", handleAdminUsers(adminStore))
@@ -195,8 +201,8 @@ type WorkspaceStore interface {
 	UserForSubject(rctx context.Context, subject string) (controlplane.User, error)
 	ListWorkspaces(rctx context.Context) ([]controlplane.Workspace, error)
 	CreateWorkspace(rctx context.Context, owner controlplane.User, name, repositoryURL string) (controlplane.Workspace, error)
-	ProvisionWorkspaceWorker(rctx context.Context, workspaceID, credential string) (controlplane.WorkspaceWorker, error)
-	RevealWorkspaceWorkerCredential(rctx context.Context, workspaceID string) (string, error)
+	CreateWorkerInvitation(rctx context.Context, workspaceID string, actorIDs ...string) (controlplane.WorkerInvitation, error)
+	RevokeWorkspaceWorker(rctx context.Context, workspaceID string, actorIDs ...string) error
 }
 
 type AuthorizationStore interface {

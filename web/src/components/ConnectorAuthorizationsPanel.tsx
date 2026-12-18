@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Cable, Unplug } from 'lucide-react';
 import {
@@ -19,10 +19,35 @@ const methodLabels: Record<MCPConnectionCredential['method'], string> = {
   static_header: 'API key',
 };
 
+const errorLabels: Record<string, string> = {
+  reauthorization_required: 'Authorization expired or was rejected. Reauthorize to restore access.',
+  refresh_unavailable: 'The provider could not refresh this authorization. It will retry on the next use.',
+};
+
+function credentialHealth(item: MCPConnectionCredential): string {
+  if (item.status === 'needs_action') return errorLabels[item.lastErrorCode ?? ''] ?? 'Reauthorization is required.';
+  if (item.status === 'transient_error') return errorLabels[item.lastErrorCode ?? ''] ?? 'The provider is temporarily unavailable. It will retry on the next use.';
+  if (item.method === 'static_header') return 'Active key';
+  if (item.accessExpiresAt) {
+    const expiry = new Date(item.accessExpiresAt);
+    if (Number.isFinite(expiry.getTime())) {
+      if (expiry.getTime() <= Date.now()) return 'Access token expired. Command Center will refresh it on next use.';
+      return `Access token expires ${expiry.toLocaleString()}`;
+    }
+  }
+  return 'Active authorization';
+}
+
 export function ConnectorAuthorizationsPanel({ principalId, identityName = 'Your account' }: { principalId?: string; identityName?: string }) {
   const queryClient = useQueryClient();
   const [disconnecting, setDisconnecting] = useState<MCPConnectionCredential | null>(null);
   const [connecting, setConnecting] = useState<{ workspaceId: string; connectionName: string } | null>(null);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const workspaceId = params.get('connectWorkspace');
+    const connectionName = params.get('connectName');
+    if (workspaceId && connectionName) setConnecting({ workspaceId, connectionName });
+  }, [principalId]);
   const authorizationResult = new URLSearchParams(window.location.search).get('authorization');
   const queryKey = ['connector-authorizations', principalId ?? 'me'];
   const mcpAuthorizations = useQuery({
@@ -56,8 +81,9 @@ export function ConnectorAuthorizationsPanel({ principalId, identityName = 'Your
     {mcpAuthorizations.data?.map((item) => <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 last:border-b-0" key={item.id}>
       <div className="min-w-0">
         <p className="text-xs font-medium">{item.connectionName}</p>
-        <p className="mt-1 text-[11px] text-muted-foreground">{workspaceNames.get(item.workspaceId) ?? item.workspaceId} · MCP · {methodLabels[item.method]} · <span className="capitalize">{item.status.replace('_', ' ')}</span></p>
-        {item.lastErrorCode && <p className="mt-1 text-[11px] text-destructive">{item.lastErrorCode}</p>}
+        <p className="mt-1 text-[11px] text-muted-foreground">{workspaceNames.get(item.workspaceId) ?? item.workspaceId} · MCP · {methodLabels[item.method]}</p>
+        <p className={`mt-1 text-[11px] ${item.status === 'needs_action' ? 'text-destructive' : item.status === 'transient_error' ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}>{credentialHealth(item)}</p>
+        {item.lastSuccessfulRefreshAt && <p className="mt-1 text-[11px] text-muted-foreground">Last refreshed {new Date(item.lastSuccessfulRefreshAt).toLocaleString()}</p>}
       </div>
       <div className="flex items-center gap-2"><Button onClick={() => setConnecting({ workspaceId: item.workspaceId, connectionName: item.connectionName })} size="sm" variant="outline">Reauthorize</Button><Button onClick={() => setDisconnecting(item)} size="sm" variant="outline"><Unplug />Disconnect</Button></div>
     </div>)}

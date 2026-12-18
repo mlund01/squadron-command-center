@@ -3,16 +3,21 @@ package hub_test
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/mlund01/squadron-wire/protocol"
+	"github.com/mlund01/squadron-wire/workeridentity"
 
+	"commander/internal/controlplane"
 	"commander/internal/hub"
+	"commander/internal/workeraccess"
 )
 
 type recordingWorkerStore struct {
@@ -20,12 +25,28 @@ type recordingWorkerStore struct {
 	touched      chan string
 }
 
-func (s *recordingWorkerStore) AuthenticateWorker(_ context.Context, credential string) (string, error) {
-	return "workspace-1", nil
-}
-
 func (s *recordingWorkerStore) MarkWorkspaceWorkerDisconnected(_ context.Context, workspaceID string) error {
 	s.disconnected <- workspaceID
+	return nil
+}
+
+type presenceIdentityStore struct {
+	mu       sync.Mutex
+	identity controlplane.WorkerIdentity
+}
+
+func (s *presenceIdentityStore) WorkerIdentity(context.Context, string) (controlplane.WorkerIdentity, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.identity, nil
+}
+func (s *presenceIdentityStore) Revoke() {
+	s.mu.Lock()
+	s.identity.Status = "revoked"
+	s.identity.Epoch++
+	s.mu.Unlock()
+}
+func (s *presenceIdentityStore) ReserveWorkerProof(context.Context, string, string, string, time.Time) error {
 	return nil
 }
 
@@ -88,8 +109,10 @@ func readEnvelope(t *testing.T, ws *websocket.Conn) *protocol.Envelope {
 func registerInstance(t *testing.T, ws *websocket.Conn, name string) string {
 	t.Helper()
 	req, err := protocol.NewRequest(protocol.TypeRegister, &protocol.RegisterPayload{
-		InstanceName: name,
-		Version:      "1.0.0",
+		InstanceName:              name,
+		Version:                   "1.0.0",
+		SupportedProtocolVersions: []int{1},
+		Capabilities:              []string{"worker-dpop"},
 		Config: protocol.InstanceConfig{
 			Models: []protocol.ModelInfo{
 				{Name: "test-model", Provider: "openai", Model: "gpt-4"},
@@ -237,20 +260,64 @@ func TestHeartbeat(t *testing.T) {
 	}
 }
 
+func TestWorkerWebSocketRejectsPlaintextDevelopmentMode(t *testing.T) {
+	h := hub.New(false, &recordingWorkerStore{})
+	h.RejectWorkerConnections()
+	server := httptest.NewServer(http.HandlerFunc(h.ServeWS))
+	defer server.Close()
+	_, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err == nil {
+		t.Fatal("plaintext worker WebSocket connected")
+	}
+	if response == nil || response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("plaintext rejection = %v, response = %v", err, response)
+	}
+}
+
 func TestWorkerPresencePersistsHeartbeatAndDisconnect(t *testing.T) {
 	store := &recordingWorkerStore{
 		disconnected: make(chan string, 1),
-		touched:      make(chan string, 1),
+		touched:      make(chan string, 2),
 	}
 	h := hub.New(false, store)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", h.ServeWS)
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewTLSServer(mux)
 	defer srv.Close()
-
-	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
-	header := http.Header{"Authorization": []string{"Bearer worker-credential"}}
-	ws, _, err := websocket.DefaultDialer.Dial(url, header)
+	key, err := workeridentity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := workeridentity.PublicJWK(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thumbprint, err := workeridentity.Thumbprint(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accessStore := &presenceIdentityStore{identity: controlplane.WorkerIdentity{ID: "worker-1", WorkspaceID: "workspace-1", PublicJWK: public, Status: "connected"}}
+	service, err := workeraccess.NewService(accessStore, []byte("01234567890123456789012345678901"), srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetWorkerAccess(service)
+	issuer, err := workeraccess.NewIssuer([]byte("01234567890123456789012345678901"), srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := issuer.Issue("worker-1", "workspace-1", thumbprint, 0, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := workeridentity.SignDPoPProof(key, http.MethodGet, srv.URL+"/ws", token, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "wss" + strings.TrimPrefix(srv.URL, "https") + "/ws"
+	header := http.Header{"Authorization": []string{"DPoP " + token}, "Dpop": []string{proof}}
+	dialer := websocket.Dialer{TLSClientConfig: srv.Client().Transport.(*http.Transport).TLSClientConfig}
+	ws, _, err := dialer.Dial(url, header)
 	if err != nil {
 		t.Fatalf("dial authenticated worker: %v", err)
 	}
@@ -275,8 +342,12 @@ func TestWorkerPresencePersistsHeartbeatAndDisconnect(t *testing.T) {
 		t.Fatal("timed out waiting for persisted heartbeat")
 	}
 
-	if err := ws.Close(); err != nil {
-		t.Fatalf("close worker websocket: %v", err)
+	accessStore.Revoke()
+	_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, _, err := ws.ReadMessage(); err == nil {
+		t.Fatal("revoked worker socket stayed open")
+	} else if networkError, ok := err.(net.Error); ok && networkError.Timeout() {
+		t.Fatal("revoked worker socket was not closed before deadline")
 	}
 	select {
 	case workspaceID := <-store.disconnected:

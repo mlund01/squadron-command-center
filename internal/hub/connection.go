@@ -23,6 +23,7 @@ type Connection struct {
 	hub         *Hub
 	ws          *websocket.Conn
 	send        chan []byte
+	closed      chan struct{}
 	instanceID  string
 	workspaceID string
 
@@ -76,6 +77,7 @@ func NewConnection(hub *Hub, ws *websocket.Conn, workspaceID string) *Connection
 		ws:          ws,
 		workspaceID: workspaceID,
 		send:        make(chan []byte, 256),
+		closed:      make(chan struct{}),
 		pending:     make(map[string]chan *protocol.Envelope),
 		eventSubs:   make(map[string][]chan *protocol.MissionEventPayload),
 		eventBuffer: make(map[string][]*protocol.MissionEventPayload),
@@ -87,6 +89,7 @@ func NewConnection(hub *Hub, ws *websocket.Conn, workspaceID string) *Connection
 // ReadPump reads messages from the WebSocket and dispatches them.
 func (c *Connection) ReadPump() {
 	defer func() {
+		close(c.closed)
 		if c.instanceID != "" {
 			c.hub.Unregister(c.instanceID, c)
 		}
@@ -94,6 +97,7 @@ func (c *Connection) ReadPump() {
 	}()
 
 	c.ws.SetReadDeadline(time.Now().Add(pongWait))
+	c.ws.SetReadLimit(4 << 20)
 	c.ws.SetPongHandler(func(string) error {
 		c.ws.SetReadDeadline(time.Now().Add(pongWait))
 		return nil
@@ -498,6 +502,9 @@ func (c *Connection) Close() {
 
 // dispatch routes an incoming message by type.
 func (c *Connection) dispatch(env *protocol.Envelope) {
+	if c.hub.workerAccess != nil && c.instanceID == "" && env.Type != protocol.TypeRegister {
+		return
+	}
 	// If this is a response to a pending request, deliver it
 	if env.RequestID != "" {
 		c.mu.Lock()
@@ -548,6 +555,9 @@ func (c *Connection) handleReloadConfigResult(env *protocol.Envelope) {
 }
 
 func (c *Connection) handleRegister(env *protocol.Envelope) {
+	if c.instanceID != "" {
+		return
+	}
 	var payload protocol.RegisterPayload
 	if err := protocol.DecodePayload(env, &payload); err != nil {
 		log.Printf("Invalid register payload: %v", err)
@@ -558,6 +568,26 @@ func (c *Connection) handleRegister(env *protocol.Envelope) {
 		// and that workspace has exactly one runner. Ignore client labels.
 		payload.InstanceName = c.workspaceID
 	}
+	if c.hub.workerAccess != nil {
+		valid := false
+		proofCapability := false
+		for _, version := range payload.SupportedProtocolVersions {
+			if version == 1 {
+				valid = true
+				break
+			}
+		}
+		for _, capability := range payload.Capabilities {
+			if capability == "worker-dpop" {
+				proofCapability = true
+			}
+		}
+		if !valid || !proofCapability {
+			ack, _ := protocol.NewResponse(env.RequestID, protocol.TypeRegisterAck, &protocol.RegisterAckPayload{Accepted: false, Reason: "unsupported worker protocol"})
+			c.Send(ack)
+			return
+		}
+	}
 
 	// Register in the registry
 	instanceID := c.hub.GetRegistry().Register(payload, c.workspaceID)
@@ -566,8 +596,11 @@ func (c *Connection) handleRegister(env *protocol.Envelope) {
 
 	// Send ack
 	ack, _ := protocol.NewResponse(env.RequestID, protocol.TypeRegisterAck, &protocol.RegisterAckPayload{
-		InstanceID: instanceID,
-		Accepted:   true,
+		InstanceID:              instanceID,
+		WorkspaceID:             c.workspaceID,
+		Accepted:                true,
+		SelectedProtocolVersion: 1,
+		EnabledCapabilities:     enabledWorkerCapabilities(payload.Capabilities),
 	})
 	c.Send(ack)
 	go c.syncWorkspaceRuntime()
@@ -579,6 +612,16 @@ func (c *Connection) handleRegister(env *protocol.Envelope) {
 		Scope: "global",
 	})
 	c.Send(subEnv)
+}
+
+func enabledWorkerCapabilities(offered []string) []string {
+	var enabled []string
+	for _, capability := range offered {
+		if capability == "worker-dpop" || capability == "mcp-broker" {
+			enabled = append(enabled, capability)
+		}
+	}
+	return enabled
 }
 
 func (c *Connection) syncWorkspaceRuntime() {

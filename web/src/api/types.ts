@@ -11,7 +11,7 @@ export interface Workspace {
 export interface WorkspaceWorker {
   id: string;
   workspaceId: string;
-  status: 'pending' | 'connected' | 'disconnected';
+  status: 'pending' | 'connected' | 'disconnected' | 'revoked';
   createdAt: string;
   enrolledAt?: string;
   lastSeenAt?: string;
@@ -38,6 +38,16 @@ export interface MCPConnectionCredential {
   lastErrorCode?: string;
   lastErrorAt?: string;
   createdAt: string;
+  updatedAt: string;
+}
+export interface ConnectorAuthorizationAlert {
+  id: string;
+  workspaceId: string;
+  connectionName: string;
+  identityKind: 'user' | 'service_principal';
+  identityId: string;
+  missionName: string;
+  message: string;
   updatedAt: string;
 }
 export interface MCPAuthorizationReadiness {
@@ -131,6 +141,7 @@ export interface AgentConversationContext {
 }
 export interface AgentConversationState {
   sessionId: string;
+  runAs?: string;
   running: boolean;
   partialAnswer?: string;
   error?: string;
@@ -140,6 +151,7 @@ export interface AgentConversationSummary {
   sessionId: string;
   startedAt: string;
   mode: SessionMode;
+  runAs?: string;
 }
 
 export interface MissionInfo {

@@ -3,9 +3,6 @@ package controlplane
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -26,10 +23,6 @@ var ErrWorkspaceNotFound = errors.New("workspace not found")
 var ErrWorkerAlreadyProvisioned = errors.New("workspace worker is already provisioned")
 
 var ErrWorkerNotFound = errors.New("workspace worker not found")
-
-var ErrInvalidWorkerCredential = errors.New("invalid worker credential")
-
-var ErrWorkerCredentialUnavailable = errors.New("worker credential is unavailable")
 
 const (
 	RoleAdmin  = "admin"
@@ -57,8 +50,7 @@ type Workspace struct {
 }
 
 // WorkspaceWorker is the one Squadron worker assigned to a workspace.
-// The credential's encrypted form remains in persistence so an administrator
-// can retrieve it; callers never receive it through workspace list responses.
+// Command Center persists only the worker's public key and connection state.
 type WorkspaceWorker struct {
 	ID          string     `json:"id"`
 	WorkspaceID string     `json:"workspaceId"`
@@ -69,19 +61,14 @@ type WorkspaceWorker struct {
 }
 
 type Store struct {
-	pool             *pgxpool.Pool
-	credentialCipher *credentialCipher
-	variableCipher   *variableCipher
-	modelCipher      *modelConnectionCipher
-	mcpCipher        *mcpConnectionCipher
-	mcpOAuthCipher   *mcpOAuthAttemptCipher
+	pool           *pgxpool.Pool
+	variableCipher *variableCipher
+	modelCipher    *modelConnectionCipher
+	mcpCipher      *mcpConnectionCipher
+	mcpOAuthCipher *mcpOAuthAttemptCipher
 }
 
 func Open(ctx context.Context, databaseURL string, masterKey []byte) (*Store, error) {
-	credentialCipher, err := newCredentialCipher(masterKey)
-	if err != nil {
-		return nil, err
-	}
 	variableCipher, err := newVariableCipher(masterKey)
 	if err != nil {
 		return nil, err
@@ -102,7 +89,7 @@ func Open(ctx context.Context, databaseURL string, masterKey []byte) (*Store, er
 	if err != nil {
 		return nil, fmt.Errorf("open postgres pool: %w", err)
 	}
-	s := &Store{pool: pool, credentialCipher: credentialCipher, variableCipher: variableCipher, modelCipher: modelCipher, mcpCipher: mcpCipher, mcpOAuthCipher: mcpOAuthCipher}
+	s := &Store{pool: pool, variableCipher: variableCipher, modelCipher: modelCipher, mcpCipher: mcpCipher, mcpOAuthCipher: mcpOAuthCipher}
 	if err := s.Ping(ctx); err != nil {
 		pool.Close()
 		return nil, err
@@ -329,7 +316,12 @@ func (s *Store) CreateWorkspace(ctx context.Context, owner User, name, repositor
 		DefaultBranch: "main",
 		CreatedBy:     owner.ID,
 	}
-	err := s.pool.QueryRow(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Workspace{}, fmt.Errorf("begin workspace creation: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	err = tx.QueryRow(ctx, `
 INSERT INTO workspaces (id, name, repository_url, default_branch, created_by)
 VALUES ($1, $2, NULLIF($3, ''), $4, $5)
 RETURNING created_at
@@ -337,92 +329,16 @@ RETURNING created_at
 	if err != nil {
 		return Workspace{}, err
 	}
+	if _, err := tx.Exec(ctx, `INSERT INTO workspace_user_roles (workspace_id,user_id,role,granted_by) VALUES ($1,$2,'admin',$2)`, workspace.ID, owner.ID); err != nil {
+		return Workspace{}, fmt.Errorf("grant workspace creator access: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO audit_events (id,actor_id,event_type,data) VALUES ($1,$2,'workspace.created',$3)`, uuid.NewString(), owner.ID, map[string]any{"workspaceId": workspace.ID, "name": workspace.Name}); err != nil {
+		return Workspace{}, fmt.Errorf("audit workspace creation: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Workspace{}, fmt.Errorf("commit workspace creation: %w", err)
+	}
 	return workspace, nil
-}
-
-// NewWorkerCredential creates an opaque credential suitable for a single
-// worker enrollment. Its digest authenticates the worker and its encrypted
-// value lets an administrator retrieve it later.
-func NewWorkerCredential() (string, error) {
-	secret := make([]byte, 32)
-	if _, err := rand.Read(secret); err != nil {
-		return "", fmt.Errorf("generate worker credential: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(secret), nil
-}
-
-func (s *Store) ProvisionWorkspaceWorker(ctx context.Context, workspaceID, credential string) (WorkspaceWorker, error) {
-	workspaceID = strings.TrimSpace(workspaceID)
-
-	credentialHash := sha256.Sum256([]byte(credential))
-	credentialCiphertext, err := s.credentialCipher.Encrypt(credential)
-	if err != nil {
-		return WorkspaceWorker{}, err
-	}
-	worker := WorkspaceWorker{
-		ID:          uuid.NewString(),
-		WorkspaceID: workspaceID,
-		Status:      "pending",
-	}
-	err = s.pool.QueryRow(ctx, `
-INSERT INTO workspace_workers (id, workspace_id, credential_hash, credential_ciphertext)
-SELECT $1, id, $2, $3
-FROM workspaces
-WHERE id = $4
-ON CONFLICT (workspace_id) DO NOTHING
-RETURNING created_at
-`, worker.ID, credentialHash[:], credentialCiphertext, workspaceID).Scan(&worker.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		var exists bool
-		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = $1)`, workspaceID).Scan(&exists); err != nil {
-			return WorkspaceWorker{}, err
-		}
-		if !exists {
-			return WorkspaceWorker{}, ErrWorkspaceNotFound
-		}
-		return WorkspaceWorker{}, ErrWorkerAlreadyProvisioned
-	}
-	if err != nil {
-		return WorkspaceWorker{}, err
-	}
-	return worker, nil
-}
-
-// RevealWorkspaceWorkerCredential decrypts the current worker credential for
-// an authorized administrator.
-func (s *Store) RevealWorkspaceWorkerCredential(ctx context.Context, workspaceID string) (string, error) {
-	var ciphertext []byte
-	err := s.pool.QueryRow(ctx, `SELECT credential_ciphertext FROM workspace_workers WHERE workspace_id = $1`, strings.TrimSpace(workspaceID)).Scan(&ciphertext)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrWorkerNotFound
-	}
-	if err != nil {
-		return "", err
-	}
-	if len(ciphertext) == 0 {
-		return "", ErrWorkerCredentialUnavailable
-	}
-	return s.credentialCipher.Decrypt(ciphertext)
-}
-
-// AuthenticateWorker verifies a credential presented by a Squadron worker and
-// records that its sole workspace worker is connected.
-func (s *Store) AuthenticateWorker(ctx context.Context, credential string) (string, error) {
-	credentialHash := sha256.Sum256([]byte(credential))
-	var workspaceID string
-	err := s.pool.QueryRow(ctx, `
-UPDATE workspace_workers
-SET status = 'connected', enrolled_at = COALESCE(enrolled_at, NOW()), last_seen_at = NOW()
-WHERE credential_hash = $1
-RETURNING workspace_id
-`, credentialHash[:]).Scan(&workspaceID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrInvalidWorkerCredential
-	}
-	if err != nil {
-		return "", err
-	}
-	return workspaceID, nil
 }
 
 // TouchWorkspaceWorker records liveness from an authenticated worker heartbeat.
@@ -431,6 +347,7 @@ func (s *Store) TouchWorkspaceWorker(ctx context.Context, workspaceID string) er
 UPDATE workspace_workers
 SET status = 'connected', last_seen_at = NOW()
 WHERE workspace_id = $1
+  AND status <> 'revoked'
 `, strings.TrimSpace(workspaceID))
 	if err != nil {
 		return err
@@ -448,6 +365,7 @@ func (s *Store) MarkWorkspaceWorkerDisconnected(ctx context.Context, workspaceID
 UPDATE workspace_workers
 SET status = 'disconnected', last_seen_at = NOW()
 WHERE workspace_id = $1
+  AND status <> 'revoked'
 `, strings.TrimSpace(workspaceID))
 	if err != nil {
 		return err

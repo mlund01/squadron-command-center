@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { usePanelRef } from 'react-resizable-panels';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ArrowUp, Bot, Check, ChevronDown, Code2, History as HistoryIcon, MessageSquare, PanelRight, PanelRightClose, PanelRightOpen, Play, Plus, Settings2, Sparkles, Square, Target, Wrench } from 'lucide-react';
+import { ArrowLeft, ArrowUp, Bot, Check, ChevronDown, CircleUserRound, Code2, History as HistoryIcon, MessageSquare, PanelRight, PanelRightClose, PanelRightOpen, Play, Plus, Settings2, Sparkles, Square, Target, Wrench } from 'lucide-react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { getAgentConversation, getAgentDefinition, getWorkspaceConfig, listAgentConversations, sendAgentConversation, stopAgentConversation } from '@/api/client';
+import { getAgentConversation, getAgentDefinition, getWorkspaceConfig, listAgentConversations, listWorkspaceConnectionIdentities, sendAgentConversation, stopAgentConversation } from '@/api/client';
 import type { AgentConversationContext, AgentConversationState, AgentInfo, SessionMode } from '@/api/types';
 import { MarkdownContent } from '@/components/MarkdownContent';
 import { Button } from '@/components/ui/button';
@@ -12,6 +12,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { AgentSourcePanel } from '@/components/AgentSourcePanel';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import { Sheet, SheetClose, SheetContent, SheetTitle } from '@/components/ui/sheet';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useWideAgentLayout } from '@/hooks/use-wide-agent-layout';
 import { cn } from '@/lib/utils';
 
@@ -28,6 +29,7 @@ function Conversation({ workspaceId, name, purpose }: { workspaceId: string; nam
   const mode: SessionMode = !authoring && params.get('mode') === 'task' ? 'task' : 'interactive';
   const context: AgentConversationContext = { purpose, mode };
   const [draft, setDraft] = useState('');
+  const [selectedRunAs, setSelectedRunAs] = useState('');
   const [showConfig, setShowConfig] = useState(false);
   const [sidePanelOpen, setSidePanelOpen] = useState(true);
   const [configView, setConfigView] = useState<'details' | 'source'>('details');
@@ -51,6 +53,14 @@ function Conversation({ workspaceId, name, purpose }: { workspaceId: string; nam
     refetchInterval: 15_000,
     retry: false,
   });
+  const identities = useQuery({
+    queryKey: ['agent-run-as-identities', workspaceId],
+    queryFn: () => listWorkspaceConnectionIdentities(workspaceId),
+    enabled: !authoring && snapshot.data?.connected === true,
+    retry: false,
+  });
+  const runAsChoices = identities.data ?? [];
+  const runAs = runAsChoices.find((identity) => `${identity.kind}:${identity.id}` === selectedRunAs);
   const history = useQuery({
     queryKey: ['agent-conversation-history', workspaceId, name, purpose],
     queryFn: () => listAgentConversations(workspaceId, name, context),
@@ -63,12 +73,13 @@ function Conversation({ workspaceId, name, purpose }: { workspaceId: string; nam
     queryKey,
     queryFn: () => getAgentConversation(workspaceId, name, context, sessionId!),
     enabled: Boolean(sessionId && snapshot.data?.connected),
-    refetchInterval: 1_000,
+    refetchInterval: (query) => query.state.data?.running ? 600 : 2_000,
     refetchIntervalInBackground: false,
     retry: false,
   });
+  const sessionRunAs = runAsChoices.find((identity) => `${identity.kind}:${identity.id}` === conversation.data?.runAs);
   const send = useMutation({
-    mutationFn: (content: string) => sendAgentConversation(workspaceId, name, context, content, sessionId),
+    mutationFn: (content: string) => sendAgentConversation(workspaceId, name, context, content, sessionId, !authoring && !sessionId ? selectedRunAs : undefined),
     onSuccess: (response, content) => {
       setDraft('');
       followAnswer.current = true;
@@ -108,7 +119,7 @@ function Conversation({ workspaceId, name, purpose }: { workspaceId: string; nam
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (draft.trim() && !working && connected && agent) send.mutate(draft.trim());
+    if (draft.trim() && !working && connected && agent && (authoring || sessionId || runAs)) send.mutate(draft.trim());
   }
 
   function setMode(value: SessionMode) {
@@ -202,7 +213,7 @@ function Conversation({ workspaceId, name, purpose }: { workspaceId: string; nam
                   {conversation.isLoading && <p className="text-xs text-muted-foreground">Loading conversation…</p>}
                   {messages.map((message) => <ChatMessage key={message.id} user={message.role === 'user'} label={authoring ? 'Authoring assistant' : name}>{message.content}</ChatMessage>)}
                   {send.isPending && <ChatMessage user label="You">{send.variables || ''}</ChatMessage>}
-                  {conversation.data?.partialAnswer && <ChatMessage label={authoring ? 'Authoring assistant' : name}>{conversation.data.partialAnswer}</ChatMessage>}
+                  {conversation.data?.partialAnswer && <StreamingChatMessage key={sessionId} label={authoring ? 'Authoring assistant' : name} content={conversation.data.partialAnswer} animateInitial={send.isSuccess} onProgress={() => { const area = scrollArea.current; if (followAnswer.current && area) area.scrollTop = area.scrollHeight; }} />}
                   {working && <p className="flex items-center gap-2 text-xs text-muted-foreground"><span className="size-1.5 animate-pulse rounded-full bg-primary" />{stop.isPending ? 'Stopping…' : authoring ? 'Considering the configuration…' : 'Working…'}</p>}
                 </div>
               )}
@@ -215,13 +226,27 @@ function Conversation({ workspaceId, name, purpose }: { workspaceId: string; nam
             {conversation.data?.error && <p role="alert" className="mb-3 text-xs text-destructive">{conversation.data.error}</p>}
             {definition.error && !agent && <p role="alert" className="mb-3 text-xs text-destructive">{definition.error.message}</p>}
             <form onSubmit={submit} className="rounded-xl border bg-card p-3 focus-within:border-ring">
+              {!authoring && <div className="mb-2 flex min-h-9 items-center justify-between gap-3 border-b px-1 pb-3">
+                <span className="shrink-0 text-[11px] font-medium text-muted-foreground">Run as</span>
+                {sessionId ? (
+                  <span className="flex min-w-0 items-center gap-1.5 rounded-md bg-muted/60 px-2.5 py-1.5 text-xs text-foreground">
+                    {sessionRunAs?.kind === 'service_principal' ? <Bot className="size-3.5 shrink-0 text-muted-foreground" /> : <CircleUserRound className="size-3.5 shrink-0 text-muted-foreground" />}
+                    <span className="truncate">{sessionRunAs ? (sessionRunAs.kind === 'user' ? `Myself · ${sessionRunAs.name}` : sessionRunAs.name) : conversation.data?.runAs ?? 'Loading identity…'}</span>
+                  </span>
+                ) : (
+                  <Select value={runAs ? selectedRunAs : ''} onValueChange={setSelectedRunAs} disabled={identities.isLoading || runAsChoices.length === 0}>
+                    <SelectTrigger aria-label="Run as" className="h-8 w-56 max-w-[75%] text-xs"><SelectValue placeholder={identities.isLoading ? 'Loading identities…' : runAsChoices.length === 0 ? 'No identity available' : 'Choose identity'}>{runAs && <span className="flex min-w-0 items-center gap-1.5">{runAs.kind === 'user' ? <CircleUserRound className="size-3.5 shrink-0" /> : <Bot className="size-3.5 shrink-0" />}<span className="truncate">{runAs.kind === 'user' ? `Myself · ${runAs.name}` : runAs.name}</span></span>}</SelectValue></SelectTrigger>
+                    <SelectContent align="end" className="min-w-60">{runAsChoices.map((identity) => <SelectItem className="py-2.5 text-xs" key={`${identity.kind}:${identity.id}`} value={`${identity.kind}:${identity.id}`} textValue={identity.kind === 'user' ? `Myself ${identity.name}` : identity.name}><span className="flex items-center gap-2">{identity.kind === 'user' ? <CircleUserRound className="size-4 shrink-0 text-muted-foreground" /> : <Bot className="size-4 shrink-0 text-muted-foreground" />}<span className="flex flex-col gap-0.5"><span>{identity.name}</span><span className="text-[10px] text-muted-foreground">{identity.kind === 'user' ? 'Myself' : 'Service principal'}</span></span></span></SelectItem>)}</SelectContent>
+                  </Select>
+                )}
+              </div>}
               <textarea ref={textarea} aria-label={authoring ? 'Describe an agent change' : 'Message the agent'} className="max-h-48 min-h-20 w-full resize-none bg-transparent px-1 py-1 text-sm leading-6 outline-none placeholder:text-muted-foreground" maxLength={64000} rows={3} placeholder={authoring ? 'Describe what you want to change…' : mode === 'task' ? 'Describe the task, context, and expected result…' : `Message ${name}…`} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} />
               <div className="flex items-center justify-between gap-3 pt-1">
                 <span className="flex items-center gap-1.5 text-[10px] text-muted-foreground">{authoring ? <Settings2 className="size-3" /> : <Bot className="size-3" />}{authoring ? 'Authoring · proposals only' : mode === 'task' ? 'Task mode' : 'Interactive session'}</span>
-                {conversation.data?.running ? <Button aria-label="Stop response" size="icon-sm" type="button" variant="outline" disabled={stop.isPending} onClick={() => stop.mutate()}><Square className="size-3" /></Button> : <Button aria-label="Send message" type="submit" size="icon-sm" disabled={!draft.trim() || working || !connected || !agent || Boolean(sessionId && conversation.isLoading)}><ArrowUp /></Button>}
+                {conversation.data?.running ? <Button aria-label="Stop response" size="icon-sm" type="button" variant="outline" disabled={stop.isPending} onClick={() => stop.mutate()}><Square className="size-3" /></Button> : <Button aria-label="Send message" type="submit" size="icon-sm" disabled={!draft.trim() || working || !connected || !agent || Boolean(sessionId && conversation.isLoading) || Boolean(!authoring && !sessionId && !runAs)}><ArrowUp /></Button>}
               </div>
             </form>
-            <p className="mt-2 text-center text-[10px] leading-4 text-muted-foreground">{authoring ? 'Proposed changes do not affect the running agent.' : 'This session uses the agent’s configured tools and may take actions.'}</p>
+            <p className="mt-2 text-center text-[10px] leading-4 text-muted-foreground">{authoring ? 'Proposed changes do not affect the running agent.' : !sessionId && !runAs ? 'Choose an identity to start this session.' : 'This session uses the agent’s configured tools and may take actions.'}</p>
           </div>
         </section>
         </ResizablePanel>
@@ -266,6 +291,39 @@ function formatConversationTimestamp(value: string) {
 
 function ChatMessage({ children, user = false, label }: { children: string; user?: boolean; label: string }) {
   return <div className={cn('text-sm', user && 'ml-auto max-w-[90%] rounded-xl bg-accent/60 px-4 py-3')}><p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{user ? 'You' : label}</p><MarkdownContent className="[overflow-wrap:anywhere] [&_p]:leading-7" content={children} /></div>;
+}
+
+function StreamingChatMessage({ content, label, animateInitial, onProgress }: { content: string; label: string; animateInitial: boolean; onProgress: () => void }) {
+  const [visible, setVisible] = useState(animateInitial ? '' : content);
+  const progress = useRef(onProgress);
+  const target = useRef('');
+  const step = useRef(6);
+  progress.current = onProgress;
+
+  useEffect(() => {
+    if (target.current !== content) {
+      target.current = content;
+      step.current = Math.max(6, Math.ceil((content.length - visible.length) / 5));
+    }
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion || document.visibilityState === 'hidden' || !content.startsWith(visible) || content.length > 16_000) {
+      if (content !== visible) setVisible(content);
+      return;
+    }
+    const remaining = content.length - visible.length;
+    if (remaining <= 0) return;
+
+    // Reveal each fetched chunk in at most five frames. This bounds Markdown
+    // parsing and layout while keeping the text moving between polls.
+    let end = Math.min(content.length, visible.length + step.current);
+    if (end < content.length && /[\uD800-\uDBFF]/.test(content.charAt(end - 1))) end++;
+    const timer = window.setTimeout(() => setVisible(content.slice(0, end)), 45);
+    return () => window.clearTimeout(timer);
+  }, [content, visible]);
+
+  useEffect(() => { progress.current(); }, [visible]);
+
+  return <ChatMessage label={label}>{visible}</ChatMessage>;
 }
 
 function AgentInspector({ agent, loading, connected, onCollapse, onViewSource }: { agent?: AgentInfo; loading: boolean; connected: boolean; onCollapse?: () => void; onViewSource: () => void }) {

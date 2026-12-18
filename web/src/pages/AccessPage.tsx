@@ -425,13 +425,30 @@ function AccessDialog({
               </div>
             </div>
           )}
+          {selection.kind === 'servicePrincipal' && (
+            <div>
+              <p className="text-xs font-medium">Who can run as this principal</p>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Choose workspace users who can start managed agent sessions as this principal. Mission runs also require a mission grant below.
+              </p>
+              <div className="mt-3 divide-y rounded-md border">
+                {workspaceUsers.map((user) => (
+                  <label className="flex items-center gap-3 px-3 py-2.5 text-xs" key={user.id}>
+                    <input checked={runAsUsers.includes(user.id)} onChange={() => toggleRunAsUser(user.id)} type="checkbox" />
+                    <span className="min-w-0 flex-1"><span className="block truncate font-medium">{user.name}</span><span className="block truncate text-[10px] text-muted-foreground">{user.email}</span></span>
+                  </label>
+                ))}
+                {workspaceUsers.length === 0 && <p className="px-3 py-5 text-center text-[11px] text-muted-foreground">No active users have workspace access.</p>}
+              </div>
+            </div>
+          )}
           <div>
-            <p className="text-xs font-medium">Mission execution</p>
+            <p className="text-xs font-medium">Mission run grants</p>
             <p className="mt-1 text-[11px] text-muted-foreground">
               {implicit
                 ? 'This role can run every mission.'
                 : missions.length
-                  ? 'Choose each mission this principal may run.'
+                  ? 'Choose each mission this identity may run.'
                   : 'No missions were reported by the workspace runner.'}
             </p>
             {!implicit && (
@@ -449,21 +466,6 @@ function AccessDialog({
               </div>
             )}
           </div>
-          {selection.kind === 'servicePrincipal' && (
-            <div>
-              <p className="text-xs font-medium">Run-as access</p>
-              <p className="mt-1 text-[11px] text-muted-foreground">Choose the workspace users who may execute missions as this service principal.</p>
-              <div className="mt-3 divide-y rounded-md border">
-                {workspaceUsers.map((user) => (
-                  <label className="flex items-center gap-3 px-3 py-2.5 text-xs" key={user.id}>
-                    <input checked={runAsUsers.includes(user.id)} onChange={() => toggleRunAsUser(user.id)} type="checkbox" />
-                    <span className="min-w-0 flex-1"><span className="block truncate font-medium">{user.name}</span><span className="block truncate text-[10px] text-muted-foreground">{user.email}</span></span>
-                  </label>
-                ))}
-                {workspaceUsers.length === 0 && <p className="px-3 py-5 text-center text-[11px] text-muted-foreground">No active users have workspace access.</p>}
-              </div>
-            </div>
-          )}
           {(save.isError || remove.isError) && (
             <p className="text-xs text-destructive">
               {mutationError instanceof Error ? mutationError.message : 'Unable to save access.'}

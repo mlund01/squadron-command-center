@@ -75,6 +75,13 @@ var _ = Describe("Config", func() {
 		})
 
 		Context("when partially configured", func() {
+			It("rejects OAuth settings without an issuer", func() {
+				GinkgoT().Setenv("OAUTH_CLIENT_ID", "my-client")
+				cfg, err := LoadFromEnv()
+				Expect(cfg).To(BeNil())
+				Expect(err).To(MatchError(ContainSubstring("OAUTH_CLIENT_ID is set without OAUTH_ISSUER_URL")))
+			})
+
 			It("returns an error naming missing vars", func() {
 				GinkgoT().Setenv("OAUTH_ISSUER_URL", "https://example.auth0.com/")
 				// Everything else missing.

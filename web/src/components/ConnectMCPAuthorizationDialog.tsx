@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, Loader2, ShieldCheck } from 'lucide-react';
-import { getAdminAccess, getMCPAuthorizationReadiness, getWorkspaceConfig, listWorkspaces, startMCPAuthorization } from '@/api/client';
+import { connectMCPAuthorization, getAdminAccess, getMCPAuthorizationReadiness, getWorkspaceConfig, listWorkspaces, startMCPAuthorization } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -32,12 +32,17 @@ export function ConnectMCPAuthorizationDialog({ open, onOpenChange, principalId,
   initialWorkspaceId?: string;
   initialConnectionName?: string;
 }) {
+  const queryClient = useQueryClient();
   const reconnecting = Boolean(initialWorkspaceId && initialConnectionName);
   const fixedKey = reconnecting ? `${initialWorkspaceId}:${initialConnectionName}` : '';
   const [selectedKey, setSelectedKey] = useState(fixedKey);
   const [manualChoice, setManualChoice] = useState(false);
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
+  const [method, setMethod] = useState<'oauth' | 'static_header' | 'client_credentials'>('oauth');
+  const [headerName, setHeaderName] = useState('X-API-Key');
+  const [headerValue, setHeaderValue] = useState('');
+  const [scopes, setScopes] = useState('');
 
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: listWorkspaces, enabled: open });
   const grants = useQuery({ queryKey: ['admin-access'], queryFn: getAdminAccess, enabled: open && Boolean(principalId) });
@@ -56,17 +61,24 @@ export function ConnectMCPAuthorizationDialog({ open, onOpenChange, principalId,
   const readiness = useQuery({
     queryKey: ['mcp-authorization-readiness', principalId ?? 'me', selected?.workspaceId, selected?.name],
     queryFn: () => getMCPAuthorizationReadiness(selected!.workspaceId, selected!.name, principalId),
-    enabled: open && Boolean(selected), retry: false, staleTime: 15_000,
+    enabled: open && Boolean(selected) && method === 'oauth', retry: false, staleTime: 15_000,
   });
   const needsManualClient = readiness.data?.method === 'manual';
   const showManualClient = needsManualClient || manualChoice;
-  const start = useMutation({
-    mutationFn: () => startMCPAuthorization(selected!.workspaceId, selected!.name, {
-      clientId: showManualClient ? clientId.trim() : '', clientSecret: showManualClient ? clientSecret : '',
-    }, principalId),
-    onSuccess: ({ authorizationUrl }) => { window.location.assign(authorizationUrl); },
+  const start = useMutation<{ authorizationUrl: string } | { status: string }, Error>({
+    mutationFn: () => method === 'oauth'
+      ? startMCPAuthorization(selected!.workspaceId, selected!.name, { clientId: showManualClient ? clientId.trim() : '', clientSecret: showManualClient ? clientSecret : '' }, principalId)
+      : connectMCPAuthorization(selected!.workspaceId, selected!.name, { method, headerName: headerName.trim(), headerValue, clientId: clientId.trim(), clientSecret, scopes }, principalId),
+    onSuccess: (result) => {
+      if ('authorizationUrl' in result) window.location.assign(result.authorizationUrl);
+      else {
+        void queryClient.invalidateQueries({ queryKey: ['connector-authorizations', principalId ?? 'me'] });
+        onOpenChange(false);
+      }
+    },
   });
-  const ready = Boolean(selected && readiness.data && !readiness.isFetching && (!showManualClient || clientId.trim()));
+  const ready = Boolean(selected && (method === 'oauth' ? readiness.data && !readiness.isFetching && (!showManualClient || clientId.trim())
+    : method === 'static_header' ? headerName.trim() && headerValue : principalId && clientId.trim() && clientSecret));
 
   return <Dialog onOpenChange={onOpenChange} open={open}>
     <DialogContent className="h-[min(30rem,calc(100dvh-2rem))] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl">
@@ -94,7 +106,32 @@ export function ConnectMCPAuthorizationDialog({ open, onOpenChange, principalId,
           </div>}
         </div>
 
-        {selected && <div className="rounded-md border bg-muted/20 px-3 py-3 text-xs" aria-live="polite">
+        {selected && <div className="space-y-1.5">
+          <label className="text-xs font-medium" htmlFor="mcp-connection-method">Authorization method</label>
+          <Select onValueChange={(value) => { setMethod(value as typeof method); start.reset(); }} value={method}>
+            <SelectTrigger className="w-full" id="mcp-connection-method"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="oauth">Sign in with OAuth</SelectItem>
+              <SelectItem value="static_header">API key</SelectItem>
+              {principalId && <SelectItem value="client_credentials">Service principal client credentials</SelectItem>}
+            </SelectContent>
+          </Select>
+        </div>}
+
+        {selected && method === 'static_header' && <div className="space-y-3 rounded-md border p-3">
+          <p className="text-xs text-muted-foreground">Command Center verifies and stores this key. The worker receives no copy.</p>
+          <div className="space-y-1.5"><label className="text-xs font-medium" htmlFor="mcp-header-name">Header name</label><Input id="mcp-header-name" onChange={(event) => setHeaderName(event.target.value)} value={headerName} /></div>
+          <div className="space-y-1.5"><label className="text-xs font-medium" htmlFor="mcp-header-value">API key or header value</label><Input autoComplete="off" id="mcp-header-value" onChange={(event) => setHeaderValue(event.target.value)} type="password" value={headerValue} /></div>
+        </div>}
+
+        {selected && method === 'client_credentials' && <div className="space-y-3 rounded-md border p-3">
+          <p className="text-xs text-muted-foreground">Use a client registered with this MCP provider for the selected service principal.</p>
+          <div className="space-y-1.5"><label className="text-xs font-medium" htmlFor="mcp-machine-client-id">Client ID</label><Input autoComplete="off" id="mcp-machine-client-id" onChange={(event) => setClientId(event.target.value)} value={clientId} /></div>
+          <div className="space-y-1.5"><label className="text-xs font-medium" htmlFor="mcp-machine-client-secret">Client secret</label><Input autoComplete="off" id="mcp-machine-client-secret" onChange={(event) => setClientSecret(event.target.value)} type="password" value={clientSecret} /></div>
+          <div className="space-y-1.5"><label className="text-xs font-medium" htmlFor="mcp-machine-scopes">Scopes <span className="font-normal text-muted-foreground">(optional)</span></label><Input id="mcp-machine-scopes" onChange={(event) => setScopes(event.target.value)} placeholder="Space separated" value={scopes} /></div>
+        </div>}
+
+        {selected && method === 'oauth' && <div className="rounded-md border bg-muted/20 px-3 py-3 text-xs" aria-live="polite">
           {readiness.isPending || readiness.isFetching ? <div className="flex items-center gap-2 text-muted-foreground"><Loader2 className="size-3.5 animate-spin" />Checking authorization options…</div>
             : readiness.isError ? <p className="text-destructive" role="alert">Authorization options are unavailable for this server. Choose another connection or try again later.</p>
               : readiness.data && <div className="flex items-start gap-2.5">
@@ -107,8 +144,8 @@ export function ConnectMCPAuthorizationDialog({ open, onOpenChange, principalId,
               </div>}
         </div>}
 
-        {readiness.data && !needsManualClient && <div className="space-y-1.5">
-          <label className="text-xs font-medium" htmlFor="mcp-authorization-method">Authorization method</label>
+        {method === 'oauth' && readiness.data && !needsManualClient && <div className="space-y-1.5">
+          <label className="text-xs font-medium" htmlFor="mcp-authorization-method">OAuth client</label>
           <Select onValueChange={(value) => { setManualChoice(value === 'registered'); start.reset(); }} value={manualChoice ? 'registered' : 'default'}>
             <SelectTrigger className="w-full" id="mcp-authorization-method"><SelectValue /></SelectTrigger>
             <SelectContent>
@@ -117,7 +154,7 @@ export function ConnectMCPAuthorizationDialog({ open, onOpenChange, principalId,
             </SelectContent>
           </Select>
         </div>}
-        {readiness.data && showManualClient && <div className="space-y-3 rounded-md border p-3">
+        {method === 'oauth' && readiness.data && showManualClient && <div className="space-y-3 rounded-md border p-3">
           <div className="space-y-1.5"><label className="text-xs font-medium" htmlFor="mcp-client-id">Client ID</label><Input autoComplete="off" id="mcp-client-id" onChange={(event) => setClientId(event.target.value)} value={clientId} /></div>
           <div className="space-y-1.5"><label className="text-xs font-medium" htmlFor="mcp-client-secret">Client secret <span className="font-normal text-muted-foreground">(if required)</span></label><Input autoComplete="off" id="mcp-client-secret" onChange={(event) => setClientSecret(event.target.value)} type="password" value={clientSecret} /></div>
           <p className="break-all text-[11px] text-muted-foreground">Callback URL: <span className="font-mono text-foreground">{readiness.data.callbackUrl}</span></p>
@@ -127,7 +164,7 @@ export function ConnectMCPAuthorizationDialog({ open, onOpenChange, principalId,
 
       <DialogFooter>
         <Button onClick={() => onOpenChange(false)} variant="outline">Cancel</Button>
-        <Button disabled={!ready || start.isPending} onClick={() => start.mutate()}>{start.isPending ? 'Preparing authorization…' : `Continue to ${readiness.data?.providerHost ?? 'provider'}`}</Button>
+        <Button disabled={!ready || start.isPending} onClick={() => start.mutate()}>{start.isPending ? 'Connecting…' : method === 'oauth' ? `Continue to ${readiness.data?.providerHost ?? 'provider'}` : 'Verify and connect'}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

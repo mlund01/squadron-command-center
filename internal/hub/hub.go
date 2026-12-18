@@ -2,13 +2,14 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
 	"commander/internal/controlplane"
+	"commander/internal/workeraccess"
 	"github.com/gorilla/websocket"
 	"github.com/mlund01/squadron-wire/protocol"
 )
@@ -24,12 +25,16 @@ type Hub struct {
 	registry        *Registry
 	AllowConfigEdit bool
 	workerStore     WorkerStore
+	workerAccess    *workeraccess.Service
+	rejectWorkers   bool
 }
 
-// WorkerStore verifies worker credentials and persists connection state for
+func (h *Hub) SetWorkerAccess(access *workeraccess.Service) { h.workerAccess = access }
+func (h *Hub) RejectWorkerConnections()                     { h.rejectWorkers = true }
+
+// WorkerStore persists connection state for
 // the single worker assigned to each workspace.
 type WorkerStore interface {
-	AuthenticateWorker(context.Context, string) (string, error)
 	MarkWorkspaceWorkerDisconnected(context.Context, string) error
 	TouchWorkspaceWorker(context.Context, string) error
 }
@@ -69,21 +74,40 @@ func (h *Hub) Stop() {
 	}
 }
 
+// DisconnectWorkspace closes a revoked worker's current socket on this replica.
+func (h *Hub) DisconnectWorkspace(workspaceID string) {
+	h.mu.RLock()
+	var connections []*Connection
+	for _, conn := range h.connections {
+		if conn.workspaceID == workspaceID {
+			connections = append(connections, conn)
+		}
+	}
+	h.mu.RUnlock()
+	for _, conn := range connections {
+		_ = conn.ws.Close()
+	}
+}
+
 // ServeWS upgrades an HTTP request to a WebSocket connection.
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
+	if h.rejectWorkers {
+		http.Error(w, "secure worker endpoint is not configured", http.StatusServiceUnavailable)
+		return
+	}
 	workspaceID := ""
-	if h.workerStore != nil {
-		credential, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || credential == "" {
-			http.Error(w, "worker credential required", http.StatusUnauthorized)
-			return
-		}
+	workerID := ""
+	var tokenExpiresAt time.Time
+	if h.workerAccess != nil {
 		var err error
-		workspaceID, err = h.workerStore.AuthenticateWorker(r.Context(), credential)
+		workspaceID, workerID, tokenExpiresAt, err = h.workerAccess.AuthenticateIdentity(r)
 		if err != nil {
-			http.Error(w, "invalid worker credential", http.StatusUnauthorized)
+			http.Error(w, "invalid worker proof", http.StatusUnauthorized)
 			return
 		}
+	} else if h.workerStore != nil {
+		http.Error(w, "secure worker endpoint is not configured", http.StatusServiceUnavailable)
+		return
 	}
 
 	ws, err := upgrader.Upgrade(w, r, nil)
@@ -93,8 +117,36 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	conn := NewConnection(h, ws, workspaceID)
+	if workspaceID != "" && h.workerAccess != nil {
+		if !h.touchWorker(workspaceID) {
+			_ = ws.Close()
+			return
+		}
+	}
+	if workerID != "" {
+		go h.monitorWorker(conn, workerID, workspaceID, tokenExpiresAt)
+	}
 	go conn.ReadPump()
 	go conn.WritePump()
+}
+
+func (h *Hub) monitorWorker(conn *Connection, workerID, workspaceID string, tokenExpiresAt time.Time) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-conn.closed:
+			return
+		case <-ticker.C:
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		active := time.Now().Before(tokenExpiresAt.Add(-30*time.Second)) && h.workerAccess.Active(ctx, workerID, workspaceID)
+		cancel()
+		if !active {
+			_ = conn.ws.Close()
+			return
+		}
+	}
 }
 
 // Register adds a connection to the hub after successful registration.
@@ -119,21 +171,23 @@ func (h *Hub) Unregister(instanceID string, connection *Connection) {
 	if h.workerStore != nil && connection.workspaceID != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := h.workerStore.MarkWorkspaceWorkerDisconnected(ctx, connection.workspaceID); err != nil {
+		if err := h.workerStore.MarkWorkspaceWorkerDisconnected(ctx, connection.workspaceID); err != nil && !errors.Is(err, controlplane.ErrWorkerNotFound) {
 			log.Printf("mark workspace worker disconnected: %v", err)
 		}
 	}
 }
 
-func (h *Hub) touchWorker(workspaceID string) {
+func (h *Hub) touchWorker(workspaceID string) bool {
 	if h.workerStore == nil || workspaceID == "" {
-		return
+		return true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := h.workerStore.TouchWorkspaceWorker(ctx, workspaceID); err != nil {
 		log.Printf("touch workspace worker: %v", err)
+		return false
 	}
+	return true
 }
 
 // GetConnection returns a connection by instance ID.

@@ -37,9 +37,9 @@ export function WorkspaceConfigPage() {
   const definition = categories.find((category) => category.key === active)!;
 
   return <div>
-    <PageHeader eyebrow={workspace?.name ?? 'Workspace'} title="Config" description="Inspect the supporting configuration reported by this workspace’s Squadron runner." />
+    <PageHeader eyebrow={workspace?.name ?? 'Workspace'} title="Shared Resources" description="Inspect models, skills, variables, and shared memory reported by this workspace’s Squadron runner." />
     {snapshot.isLoading ? <ConfigState text="Loading workspace configuration…" /> : snapshot.isError ? <ConfigState text="Connect the workspace runner to inspect its configuration." /> : <div className="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)]">
-      <nav className="space-y-1" aria-label="Configuration categories">
+      <nav className="space-y-1" aria-label="Shared resource categories">
         {categories.map((category) => {
           const Icon = category.icon;
           return <button key={category.key} type="button" onClick={() => setActive(category.key)} className={cn('flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left transition-colors hover:bg-accent', active === category.key && 'bg-accent')}>

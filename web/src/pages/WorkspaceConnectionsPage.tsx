@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
-import { ArrowUpRight, Cable, ChevronRight, CircleCheck, CircleDashed, Loader2, Plug, Server, Wrench } from 'lucide-react';
+import { ArrowUpRight, Cable, ChevronRight, CircleCheck, CircleDashed, Loader2, Wrench } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import { getWorkspaceConfig, listMCPConnectionTools, listWorkspaceConnectionIdentities, listWorkspaces } from '@/api/client';
 import type { ConnectionIdentity, MCPConnectionTools, PluginInfo, ToolInfo } from '@/api/types';
@@ -37,13 +37,11 @@ export function WorkspaceConnectionsPage() {
   });
   const selectedIdentity = identities.data?.find((identity) => `${identity.kind}:${identity.id}` === selectedIdentityKey) ?? identities.data?.[0];
   const connections = useMemo(() => {
-    const external = (snapshot.data?.config.plugins ?? []).filter((connection) => connection.kind === 'plugin' || connection.kind === 'mcp');
-    return {
-      plugins: external.filter((connection) => connection.kind === 'plugin').sort(byName),
-      mcps: external.filter((connection) => connection.kind === 'mcp').sort(byName),
-    };
+    return (snapshot.data?.config.plugins ?? [])
+      .filter((connection) => connection.kind === 'plugin' || connection.kind === 'mcp')
+      .sort(byName);
   }, [snapshot.data?.config.plugins]);
-  const remote = connections.mcps.filter(isRemoteMCP);
+  const remote = connections.filter(isRemoteMCP);
   const liveTools = useQueries({ queries: remote.map((connection) => ({
     queryKey: ['mcp-connection-tools', workspaceId, connection.name, connection.path, selectedIdentity?.kind, selectedIdentity?.id],
     queryFn: () => listMCPConnectionTools(workspaceId!, connection.name, selectedIdentity!),
@@ -53,13 +51,12 @@ export function WorkspaceConnectionsPage() {
     refetchInterval: 30_000,
   })) });
   const remoteResults = new Map(remote.map((connection, index) => [connection.name, liveTools[index]]));
-  const plugins: ConnectionView[] = connections.plugins.map((connection) => ({ connection, tools: connection.tools ?? [], status: 'runner_snapshot' }));
-  const mcps: ConnectionView[] = connections.mcps.map((connection) => {
+  const views: ConnectionView[] = connections.map((connection) => {
     if (!isRemoteMCP(connection)) return { connection, tools: connection.tools ?? [], status: 'runner_snapshot' };
     const result = remoteResults.get(connection.name);
     return { connection, tools: result?.data?.tools ?? [], status: result?.data?.status ?? (result?.isError ? 'unavailable' : 'loading') };
   });
-  const selected = [...plugins, ...mcps].find((view) => `${view.connection.kind}:${view.connection.name}` === selectedKey) ?? null;
+  const selected = views.find((view) => `${view.connection.kind}:${view.connection.name}` === selectedKey) ?? null;
 
   return <div>
     <header className="mb-8">
@@ -76,38 +73,32 @@ export function WorkspaceConnectionsPage() {
         </Select>
         </div>
       </div>
-      <p className="mt-2 max-w-2xl text-sm text-muted-foreground">Inspect the plugins and MCP servers configured for this workspace.</p>
+      <p className="mt-2 max-w-2xl text-sm text-muted-foreground">Plugins and MCP servers available to this workspace.</p>
     </header>
-    <div className="space-y-6">
     {identities.isError && <p className="text-xs text-destructive" role="alert">Unable to load connection contexts.</p>}
-    {snapshot.isLoading ? <ConnectionsState text="Loading workspace extensions…" />
+    {snapshot.isLoading ? <ConnectionsState text="Loading connections…" />
       : snapshot.isError ? <ConnectionsState text="Connect the workspace runner to inspect its connections." />
-      : <>
-        <ConnectionSection description="Tools reported by the workspace runner; this list is shared across identities." items={plugins} kind="Plugins" onSelect={(view) => setSelectedKey(`${view.connection.kind}:${view.connection.name}`)} />
-        <ConnectionSection description="Remote tools are inspected for the selected identity; local tools come from the runner snapshot." items={mcps} kind="MCP servers" onSelect={(view) => setSelectedKey(`${view.connection.kind}:${view.connection.name}`)} />
-      </>}
-    </div>
+      : <ConnectionTable items={views} onSelect={(view) => setSelectedKey(`${view.connection.kind}:${view.connection.name}`)} />}
     <ConnectionDialog identity={selectedIdentity} onOpenChange={(open) => { if (!open) setSelectedKey(''); }} view={selected} workspaceId={workspaceId ?? ''} />
   </div>;
 }
 
-function ConnectionSection({ description, items, kind, onSelect }: { description: string; items: ConnectionView[]; kind: string; onSelect: (view: ConnectionView) => void }) {
-  return <section>
-    <div className="mb-3 flex items-end justify-between gap-4"><div><h2 className="text-sm font-semibold">{kind}</h2><p className="mt-1 text-xs text-muted-foreground">{description}</p></div><span className="text-[10px] tabular-nums text-muted-foreground">{items.length}</span></div>
-    {items.length ? <div className="grid gap-3 md:grid-cols-2">
-      {items.map((view) => <ConnectionCard key={`${view.connection.kind}:${view.connection.name}`} onSelect={onSelect} view={view} />)}
-    </div> : <div className="rounded-md border bg-card px-5 py-10 text-center text-xs text-muted-foreground">No {kind.toLowerCase()} configured.</div>}
-  </section>;
-}
-
-function ConnectionCard({ view, onSelect }: { view: ConnectionView; onSelect: (view: ConnectionView) => void }) {
-  const { connection } = view;
-  const Icon = connection.kind === 'mcp' ? Server : Plug;
-  return <button className="group flex min-w-0 items-center gap-3 rounded-md border bg-card p-4 text-left transition-colors hover:bg-accent/40" onClick={() => onSelect(view)} type="button">
-    <span className="grid size-9 shrink-0 place-items-center rounded-md border bg-muted"><Icon className="size-4 text-muted-foreground" /></span>
-    <span className="min-w-0 flex-1"><span className="flex items-center gap-2"><span className="truncate text-xs font-semibold">{connection.name}</span><ConnectionStatus compact view={view} /></span><span className="mt-1 block truncate text-[10px] text-muted-foreground">{connection.path || 'Internal connection'}</span><span className="mt-2 flex items-center gap-1.5 text-[10px] text-muted-foreground">{view.status === 'loading' ? <Loader2 className="size-3 animate-spin" /> : hasToolCount(view) ? <CircleCheck className="size-3" /> : <CircleDashed className="size-3" />}{cardSummary(view)}</span></span>
-    <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
-  </button>;
+function ConnectionTable({ items, onSelect }: { items: ConnectionView[]; onSelect: (view: ConnectionView) => void }) {
+  return <div className="overflow-x-auto rounded-md border bg-card">
+    <table className="w-full min-w-[38rem] table-fixed text-left text-xs">
+      <thead className="border-b bg-muted/30 text-[10px] uppercase tracking-wider text-muted-foreground"><tr><th className="px-4 py-2.5 font-medium">Connection</th><th className="w-28 px-4 py-2.5 font-medium">Type</th><th className="w-48 px-4 py-2.5 font-medium">Status</th><th className="w-20 px-4 py-2.5 text-right font-medium">Tools</th><th className="w-8" /></tr></thead>
+      <tbody className="divide-y">
+        {items.map((view) => <tr className="cursor-pointer transition-colors hover:bg-accent/40" key={`${view.connection.kind}:${view.connection.name}`} onClick={() => onSelect(view)}>
+          <td className="min-w-0 px-4 py-3"><button className="block w-full min-w-0 text-left focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={(event) => { event.stopPropagation(); onSelect(view); }} type="button"><span className="block truncate font-semibold text-foreground">{view.connection.name}</span><span className="mt-1 block truncate text-[10px] text-muted-foreground" title={view.connection.path}>{view.connection.path || 'Internal connection'}</span></button></td>
+          <td className="px-4 py-3"><span className="inline-flex rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground">{view.connection.kind === 'mcp' ? 'MCP' : 'Plugin'}</span></td>
+          <td className="px-4 py-3"><ConnectionStatus compact view={view} /></td>
+          <td className="px-4 py-3 text-right tabular-nums text-foreground">{hasToolCount(view) ? view.tools.length : '—'}</td>
+          <td className="pr-3 text-muted-foreground"><ChevronRight className="size-3.5" /></td>
+        </tr>)}
+        {items.length === 0 && <tr><td className="px-4 py-10 text-center text-muted-foreground" colSpan={5}>No connections configured.</td></tr>}
+      </tbody>
+    </table>
+  </div>;
 }
 
 function ConnectionDialog({ view, onOpenChange, workspaceId, identity }: { view: ConnectionView | null; onOpenChange: (open: boolean) => void; workspaceId: string; identity?: ConnectionIdentity }) {
@@ -138,20 +129,10 @@ function ConnectionDialog({ view, onOpenChange, workspaceId, identity }: { view:
 }
 
 function ConnectionStatus({ view, compact = false }: { view: ConnectionView; compact?: boolean }) {
-  return <span className={compact ? 'rounded border px-1.5 py-0.5 text-[9px] font-normal text-muted-foreground' : 'inline-flex items-center gap-1.5 text-xs'}>{!compact && (view.status === 'loading' ? <Loader2 className="size-3.5 animate-spin" /> : hasToolCount(view) ? <CircleCheck className="size-3.5" /> : <CircleDashed className="size-3.5" />)}{statusLabel(view)}</span>;
+  return <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px]">{!compact && (view.status === 'loading' ? <Loader2 className="size-3.5 animate-spin" /> : hasToolCount(view) ? <CircleCheck className="size-3.5" /> : <CircleDashed className="size-3.5" />)}{statusLabel(view)}</span>;
 }
 
 function hasToolCount(view: ConnectionView) { return view.status === 'available' || view.status === 'runner_snapshot'; }
-function cardSummary(view: ConnectionView) {
-  if (hasToolCount(view)) return `${view.tools.length} ${view.tools.length === 1 ? 'tool' : 'tools'}`;
-  switch (view.status) {
-    case 'authorization_required': return 'Authorize to inspect tools';
-    case 'needs_action': return 'Reconnect to inspect tools';
-    case 'unavailable': return 'Could not inspect tools';
-    case 'endpoint_not_found': return 'Check the configured URL';
-    case 'loading': return 'Checking available tools…';
-  }
-}
 function statusLabel(view: ConnectionView) {
   switch (view.status) {
     case 'available': return 'Tools inspected';

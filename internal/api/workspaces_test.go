@@ -21,7 +21,7 @@ type fakeWorkspaceStore struct {
 	workspaces []controlplane.Workspace
 	created    controlplane.Workspace
 	worker     controlplane.WorkspaceWorker
-	credential string
+	invitation controlplane.WorkerInvitation
 }
 
 func (s *fakeWorkspaceStore) UserForSubject(_ context.Context, _ string) (controlplane.User, error) {
@@ -44,17 +44,20 @@ func (s *fakeWorkspaceStore) CreateWorkspace(_ context.Context, owner controlpla
 	return s.created, nil
 }
 
-func (s *fakeWorkspaceStore) ProvisionWorkspaceWorker(_ context.Context, workspaceID, credential string) (controlplane.WorkspaceWorker, error) {
-	s.credential = credential
-	s.worker = controlplane.WorkspaceWorker{ID: "worker-1", WorkspaceID: workspaceID, Status: "pending"}
-	return s.worker, nil
+func (s *fakeWorkspaceStore) CreateWorkerInvitation(_ context.Context, workspaceID string, _ ...string) (controlplane.WorkerInvitation, error) {
+	if workspaceID != "workspace-1" {
+		return controlplane.WorkerInvitation{}, controlplane.ErrWorkspaceNotFound
+	}
+	s.invitation = controlplane.WorkerInvitation{Secret: "one-time-code", ExpiresAt: time.Now().Add(10 * time.Minute)}
+	return s.invitation, nil
 }
 
-func (s *fakeWorkspaceStore) RevealWorkspaceWorkerCredential(_ context.Context, workspaceID string) (string, error) {
+func (s *fakeWorkspaceStore) RevokeWorkspaceWorker(_ context.Context, workspaceID string, _ ...string) error {
 	if workspaceID != "workspace-1" {
-		return "", controlplane.ErrWorkerNotFound
+		return controlplane.ErrWorkerNotFound
 	}
-	return "worker-secret", nil
+	s.worker.Status = "revoked"
+	return nil
 }
 
 func TestCreateWorkspaceForAdmin(t *testing.T) {
@@ -161,42 +164,17 @@ func TestProvisionWorkerForAdmin(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("POST worker enrollment = %d: %s", response.Code, response.Body.String())
 	}
-	if store.worker.WorkspaceID != "workspace-1" || store.credential == "" {
-		t.Fatalf("provisioned worker = %#v, credential = %q", store.worker, store.credential)
+	if store.invitation.Secret == "" {
+		t.Fatalf("created invitation = %#v", store.invitation)
 	}
 	var payload struct {
 		CommandCenterURL string `json:"commandCenterURL"`
+		EnrollmentSecret string `json:"enrollmentSecret"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
 		t.Fatalf("decode enrollment response: %v", err)
 	}
-	if payload.CommandCenterURL != "wss://command.example.com/ws" {
-		t.Fatalf("command center URL = %q", payload.CommandCenterURL)
-	}
-}
-
-func TestRevealWorkerCredentialForAdmin(t *testing.T) {
-	store := &fakeWorkspaceStore{user: controlplane.User{ID: "user-1", Role: controlplane.RoleAdmin}}
-	request := authenticatedRequest(http.MethodGet, "/api/workspaces/workspace-1/worker-credential", nil)
-	request.SetPathValue("id", "workspace-1")
-	response := httptest.NewRecorder()
-
-	handleRevealWorkerCredential(store, "https://command.example.com")(response, request)
-
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET worker credential = %d: %s", response.Code, response.Body.String())
-	}
-	var payload struct {
-		Credential       string `json:"credential"`
-		CommandCenterURL string `json:"commandCenterURL"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
-		t.Fatalf("decode credential response: %v", err)
-	}
-	if payload.Credential != "worker-secret" {
-		t.Fatalf("credential = %q", payload.Credential)
-	}
-	if payload.CommandCenterURL != "wss://command.example.com/ws" {
+	if payload.CommandCenterURL != "wss://command.example.com/ws" || payload.EnrollmentSecret != store.invitation.Secret {
 		t.Fatalf("command center URL = %q", payload.CommandCenterURL)
 	}
 }

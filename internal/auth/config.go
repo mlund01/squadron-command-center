@@ -21,8 +21,8 @@ const (
 )
 
 // Config holds auth configuration loaded from the environment.
-// A nil *Config (as returned by LoadFromEnv when unset) means authentication
-// is disabled and the server should run without any login layer.
+// A nil *Config means no external auth provider is configured. The server
+// selects built-in auth in control-plane mode; legacy mode has no login layer.
 //
 // Two mutually exclusive modes are supported:
 //   - ModeOIDC: full OAuth/OIDC auth-code flow against an external IdP. This is
@@ -60,8 +60,8 @@ const defaultCookieName = "commander_session"
 
 // LoadFromEnv reads auth configuration from environment variables.
 //
-// Returns (nil, nil) when auth is disabled (neither OAUTH_ISSUER_URL nor
-// BASIC_AUTH_USERNAME is set).
+// Returns (nil, nil) when neither OAUTH_ISSUER_URL nor BASIC_AUTH_USERNAME is
+// set. The caller chooses built-in auth in control-plane mode.
 // Returns (*Config, nil) when fully configured for one of the two modes.
 // Returns (nil, error) when partially configured, or when both modes are
 // requested at once — we refuse to run in that state because the user
@@ -74,6 +74,15 @@ func LoadFromEnv() (*Config, error) {
 		return nil, fmt.Errorf("OAUTH_ISSUER_URL and BASIC_AUTH_USERNAME are mutually exclusive — pick one auth mode")
 	}
 	if issuer == "" && basicUser == "" {
+		for _, name := range []string{
+			"OAUTH_CLIENT_ID", "OAUTH_CLIENT_SECRET", "OAUTH_REDIRECT_URL",
+			"OAUTH_COOKIE_SECRET", "OAUTH_SCOPES", "OAUTH_AUDIENCE",
+			"OAUTH_ALLOWED_EMAILS", "OAUTH_SESSION_TTL", "OAUTH_COOKIE_NAME",
+		} {
+			if strings.TrimSpace(os.Getenv(name)) != "" {
+				return nil, fmt.Errorf("%s is set without OAUTH_ISSUER_URL", name)
+			}
+		}
 		return nil, nil
 	}
 	if basicUser != "" {

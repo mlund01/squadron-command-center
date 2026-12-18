@@ -2,6 +2,7 @@ package deployment
 
 import (
 	"encoding/hex"
+	"strings"
 	"testing"
 )
 
@@ -59,5 +60,38 @@ func TestLoadFromEnvRejectsNonPostgresDatabase(t *testing.T) {
 	_, err := LoadFromEnv()
 	if err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestLoadFromEnvRejectsInvalidPublicOrigins(t *testing.T) {
+	for _, tc := range []struct {
+		url  string
+		want string
+	}{
+		{"http://command.example.com", "must use https"},
+		{"https://command.example.com/app", "must be an origin"},
+		{"https://user:pass@command.example.com", "must be an origin"},
+		{"https://command.example.com?x=1", "must be an origin"},
+	} {
+		t.Run(tc.url, func(t *testing.T) {
+			t.Setenv("COMMAND_CENTER_MODE", ModeControlPlane)
+			t.Setenv("COMMAND_CENTER_PUBLIC_URL", tc.url)
+			t.Setenv("COMMAND_CENTER_DATABASE_URL", "postgres://user:pass@db.example.com:5432/command_center")
+			t.Setenv("COMMAND_CENTER_MASTER_KEY", hex.EncodeToString(make([]byte, 32)))
+			_, err := LoadFromEnv()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("LoadFromEnv error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadFromEnvAllowsLoopbackHTTP(t *testing.T) {
+	t.Setenv("COMMAND_CENTER_MODE", ModeControlPlane)
+	t.Setenv("COMMAND_CENTER_PUBLIC_URL", "http://localhost:8080")
+	t.Setenv("COMMAND_CENTER_DATABASE_URL", "postgres://user:pass@localhost:5432/command_center")
+	t.Setenv("COMMAND_CENTER_MASTER_KEY", hex.EncodeToString(make([]byte, 32)))
+	if _, err := LoadFromEnv(); err != nil {
+		t.Fatal(err)
 	}
 }

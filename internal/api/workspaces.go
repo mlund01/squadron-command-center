@@ -114,16 +114,14 @@ func handleProvisionWorker(store WorkspaceStore, publicURL string) http.HandlerF
 			return
 		}
 		if user.Role != controlplane.RoleAdmin {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "an administrator must provision a worker"})
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "an administrator must enroll a worker"})
 			return
 		}
-
-		credential, err := controlplane.NewWorkerCredential()
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "unable to generate worker credential"})
+		if !strings.HasPrefix(publicURL, "https://") {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "configure an HTTPS Command Center URL before enrolling a worker"})
 			return
 		}
-		worker, err := store.ProvisionWorkspaceWorker(r.Context(), r.PathValue("id"), credential)
+		invitation, err := store.CreateWorkerInvitation(r.Context(), r.PathValue("id"), user.ID)
 		if errors.Is(err, controlplane.ErrWorkspaceNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "workspace not found"})
 			return
@@ -133,46 +131,35 @@ func handleProvisionWorker(store WorkspaceStore, publicURL string) http.HandlerF
 			return
 		}
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unable to provision worker"})
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unable to create enrollment invitation"})
 			return
 		}
-
-		writeJSON(w, http.StatusCreated, map[string]any{
-			"worker":           worker,
-			"credential":       credential,
-			"commandCenterURL": websocketURL(publicURL),
-		})
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusCreated, map[string]any{"enrollmentSecret": invitation.Secret, "expiresAt": invitation.ExpiresAt, "commandCenterURL": websocketURL(publicURL)})
 	}
 }
 
-func handleRevealWorkerCredential(store WorkspaceStore, publicURL string) http.HandlerFunc {
+func handleRevokeWorker(store WorkspaceStore, h *hub.Hub) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user, ok := currentControlPlaneUser(w, r, store)
 		if !ok {
 			return
 		}
 		if user.Role != controlplane.RoleAdmin {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "an administrator must view a worker credential"})
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "an administrator must revoke a worker"})
 			return
 		}
-
-		credential, err := store.RevealWorkspaceWorkerCredential(r.Context(), r.PathValue("id"))
-		if errors.Is(err, controlplane.ErrWorkerNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "this workspace does not have a worker"})
+		workspaceID := r.PathValue("id")
+		if err := store.RevokeWorkspaceWorker(r.Context(), workspaceID, user.ID); err != nil {
+			if errors.Is(err, controlplane.ErrWorkerNotFound) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "active worker not found"})
+				return
+			}
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unable to revoke worker"})
 			return
 		}
-		if errors.Is(err, controlplane.ErrWorkerCredentialUnavailable) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "this worker has no stored credential"})
-			return
-		}
-		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unable to retrieve worker credential"})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{
-			"credential":       credential,
-			"commandCenterURL": websocketURL(publicURL),
-		})
+		h.DisconnectWorkspace(workspaceID)
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 

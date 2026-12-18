@@ -30,7 +30,7 @@ export function WorkspacesPage() {
   const provision = useMutation({
     mutationFn: (workspace: Workspace) => provisionWorker(workspace.id),
     onSuccess: (result, workspace) => {
-      setConnectionWorkspace({ ...workspace, worker: result.worker });
+      setConnectionWorkspace(workspace);
       setFreshConnection(result);
       queryClient.invalidateQueries({ queryKey: ['workspaces'] });
     },
@@ -44,8 +44,9 @@ export function WorkspacesPage() {
       createWorkspace(name, repositoryUrl),
     onSuccess: (workspace) => {
       setShowForm(false);
+      queryClient.setQueryData<Workspace[]>(['workspaces'], (current) => [...(current ?? []), workspace]);
       queryClient.invalidateQueries({ queryKey: ['workspaces'] });
-      provision.mutate(workspace);
+      navigate(`/w/${workspace.id}`);
     },
     onError: (createError) => {
       setError(createError instanceof Error ? createError.message : 'Unable to create workspace.');
@@ -163,7 +164,7 @@ export function WorkspacesPage() {
                     <span>No runner connected</span>
                   )}
                   <div className="flex gap-2">
-                    {!workspace.worker && (
+                    {(!workspace.worker || workspace.worker.status === 'revoked') && (
                     <Button
                       disabled={provision.isPending}
                       onClick={() => connectWorker(workspace)}

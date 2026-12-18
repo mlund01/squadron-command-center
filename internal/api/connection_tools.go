@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"commander/internal/controlplane"
 	"commander/internal/hub"
@@ -86,7 +85,7 @@ func handleWorkspaceMCPTools(h *hub.Hub, store workspaceConnectionStore, listToo
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "MCP connection not found"})
 			return
 		}
-		credential, material, err := store.LoadActiveMCPConnectionCredential(r.Context(), workspaceID, r.PathValue("name"), identity, connectionURL)
+		credential, material, err := resolveMCPAuthorization(r.Context(), store, workspaceID, r.PathValue("name"), identity, connectionURL, mcpauth.PublicHTTPClient())
 		switch {
 		case errors.Is(err, controlplane.ErrMCPConnectionChanged), errors.Is(err, controlplane.ErrMCPCredentialNeedsAction):
 			writeConnectionTools(w, "needs_action", nil)
@@ -97,11 +96,6 @@ func handleWorkspaceMCPTools(h *hub.Hub, store workspaceConnectionStore, listToo
 		case err != nil:
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "connection authorization is unavailable"})
 			return
-		default:
-			if credential.AccessExpiresAt != nil && !credential.AccessExpiresAt.After(time.Now().Add(15*time.Second)) {
-				writeConnectionTools(w, "needs_action", nil)
-				return
-			}
 		}
 		headers := map[string]string{}
 		if err == nil {

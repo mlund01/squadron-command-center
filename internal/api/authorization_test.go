@@ -49,6 +49,30 @@ type recordedPrincipalMissionRun struct {
 	principalID, workspaceID, missionID, missionName string
 }
 
+type executionGrantTestStore struct {
+	authorizationTestStore
+	issuedIdentity    controlplane.MCPIdentity
+	issuedConnections []string
+	boundID           string
+	revoked           bool
+}
+
+func (s *executionGrantTestStore) IssueMCPExecutionGrant(_ context.Context, _ string, identity controlplane.MCPIdentity, _ string, connections []string) (string, error) {
+	s.issuedIdentity = identity
+	s.issuedConnections = connections
+	return "test-execution-grant", nil
+}
+
+func (s *executionGrantTestStore) BindMCPExecutionGrant(_ context.Context, _, executionID string) error {
+	s.boundID = executionID
+	return nil
+}
+
+func (s *executionGrantTestStore) RevokeMCPExecutionGrant(_ context.Context, _ string) error {
+	s.revoked = true
+	return nil
+}
+
 func (s authorizationTestStore) UserForSubject(context.Context, string) (controlplane.User, error) {
 	return controlplane.User{ID: "user-1", Role: controlplane.RoleMember}, nil
 }
@@ -320,6 +344,33 @@ func TestRunMissionDoesNotRecordActorWhenRunnerRejectsRequest(t *testing.T) {
 	}
 	if *recorded != (recordedMissionRun{}) {
 		t.Fatalf("rejected run was recorded as %#v", *recorded)
+	}
+}
+
+func TestRunMissionBindsSelectedIdentityGrantOnlyAfterAcceptedLaunch(t *testing.T) {
+	for _, accepted := range []bool{true, false} {
+		store := &executionGrantTestStore{authorizationTestStore: authorizationTestStore{canRun: true}}
+		proxy, instanceID := newMissionRunTestProxy(t, protocol.RunMissionAckPayload{Accepted: accepted, MissionID: "run-1", Reason: "rejected"})
+		response := httptest.NewRecorder()
+		handleRunMission(proxy, store)(response, missionRunRequest(instanceID, `{"inputs":{}}`, &auth.Session{
+			Sub: "user-1", Expires: time.Now().Add(time.Hour).Unix(),
+		}))
+		var dispatched struct {
+			protocol.RunMissionPayload
+			ExecutionGrant string `json:"executionGrant"`
+		}
+		if proxy.request == nil || protocol.DecodePayload(proxy.request, &dispatched) != nil || dispatched.ExecutionGrant != "test-execution-grant" || dispatched.RunAs != "user:user-1" {
+			t.Fatalf("accepted=%v dispatched %#v", accepted, dispatched)
+		}
+		if store.issuedIdentity != (controlplane.MCPIdentity{Kind: "user", ID: "user-1"}) {
+			t.Fatalf("issued for %#v", store.issuedIdentity)
+		}
+		if accepted && (store.boundID != "run-1" || store.revoked) {
+			t.Fatalf("accepted grant bound=%q revoked=%v", store.boundID, store.revoked)
+		}
+		if !accepted && (store.boundID != "" || !store.revoked) {
+			t.Fatalf("rejected grant bound=%q revoked=%v", store.boundID, store.revoked)
+		}
 	}
 }
 

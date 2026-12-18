@@ -1,4 +1,4 @@
-import type { AdminAccess, AdminUser, AgentInfo, AgentConversationContext, AgentConversationState, AgentConversationSummary, AuditEvent, CommandCenterRole, ConfigSource, ConnectionIdentity, CostSummaryResponse, HumanInputDetailResponse, HumanInputsResponse, LocalPluginFile, LocalPluginFileContent, MCPAuthorizationReadiness, MCPConnectionCredential, MCPConnectionTools, MissionEventsResponse, MissionHistoryResponse, MissionRunDetail, MissionRunIdentity, MissionSchedule, MissionTaskDetail, ModelProviderKind, ResolveHumanInputResponse, RunMissionResponse, ServicePrincipal, UserStatus, Workspace, WorkspaceConfigSnapshot, WorkspaceModelConnection, WorkspaceRole, WorkspaceVariable, WorkspaceWorker } from './types';
+import type { AdminAccess, AdminUser, AgentInfo, AgentConversationContext, AgentConversationState, AgentConversationSummary, AuditEvent, CommandCenterRole, ConfigSource, ConnectionIdentity, ConnectorAuthorizationAlert, CostSummaryResponse, HumanInputDetailResponse, HumanInputsResponse, LocalPluginFile, LocalPluginFileContent, MCPAuthorizationReadiness, MCPConnectionCredential, MCPConnectionTools, MissionEventsResponse, MissionHistoryResponse, MissionRunDetail, MissionRunIdentity, MissionSchedule, MissionTaskDetail, ModelProviderKind, ResolveHumanInputResponse, RunMissionResponse, ServicePrincipal, UserStatus, Workspace, WorkspaceConfigSnapshot, WorkspaceModelConnection, WorkspaceRole, WorkspaceVariable } from './types';
 import { normalizeMissionHistory } from '@/lib/mission-history';
 
 const BASE_URL = '/api';
@@ -23,8 +23,8 @@ async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export interface WorkerEnrollment {
-  worker: WorkspaceWorker;
-  credential: string;
+  enrollmentSecret: string;
+  expiresAt: string;
   commandCenterURL: string;
 }
 
@@ -55,12 +55,20 @@ export function createServicePrincipal(input: { name: string; description: strin
 export function updateServicePrincipalStatus(id: string, status: 'active' | 'disabled'): Promise<ServicePrincipal> { return fetchJSON(`/admin/service-principals/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) }); }
 export function rotateServicePrincipalCredential(id: string): Promise<{ credential: string }> { return fetchJSON(`/admin/service-principals/${encodeURIComponent(id)}/rotate`, { method: 'POST' }); }
 export function listMyMCPConnections(): Promise<MCPConnectionCredential[]> { return fetchJSON<{ connections: MCPConnectionCredential[] }>('/me/mcp-connections').then((value) => value.connections); }
+export function listConnectorAuthorizationAlerts(): Promise<ConnectorAuthorizationAlert[]> { return fetchJSON<{ alerts: ConnectorAuthorizationAlert[] }>('/me/connector-alerts').then((value) => value.alerts); }
+export function dismissConnectorAuthorizationAlert(id: string): Promise<void> { return fetchJSON(`/me/connector-alerts/${encodeURIComponent(id)}`, { method: 'DELETE' }); }
 export function disconnectMyMCPConnection(workspaceId: string, connectionName: string): Promise<void> { return fetchJSON(`/me/mcp-connections/${encodeURIComponent(workspaceId)}/${encodeURIComponent(connectionName)}`, { method: 'DELETE' }); }
 export function listPrincipalMCPConnections(principalId: string): Promise<MCPConnectionCredential[]> { return fetchJSON<{ connections: MCPConnectionCredential[] }>(`/admin/service-principals/${encodeURIComponent(principalId)}/mcp-connections`).then((value) => value.connections); }
 export function disconnectPrincipalMCPConnection(principalId: string, workspaceId: string, connectionName: string): Promise<void> { return fetchJSON(`/admin/service-principals/${encodeURIComponent(principalId)}/mcp-connections/${encodeURIComponent(workspaceId)}/${encodeURIComponent(connectionName)}`, { method: 'DELETE' }); }
 export function startMCPAuthorization(workspaceId: string, connectionName: string, input: { clientId: string; clientSecret: string }, principalId?: string): Promise<{ authorizationUrl: string }> {
   const prefix = principalId ? `/admin/service-principals/${encodeURIComponent(principalId)}` : '/me';
   return fetchJSON(`${prefix}/mcp-connections/${encodeURIComponent(workspaceId)}/${encodeURIComponent(connectionName)}/authorize`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+  });
+}
+export function connectMCPAuthorization(workspaceId: string, connectionName: string, input: { method: 'static_header' | 'client_credentials'; headerName?: string; headerValue?: string; clientId?: string; clientSecret?: string; scopes?: string }, principalId?: string): Promise<{ status: string }> {
+  const prefix = principalId ? `/admin/service-principals/${encodeURIComponent(principalId)}` : '/me';
+  return fetchJSON(`${prefix}/mcp-connections/${encodeURIComponent(workspaceId)}/${encodeURIComponent(connectionName)}/connect`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
   });
 }
@@ -96,10 +104,8 @@ export function provisionWorker(workspaceId: string): Promise<WorkerEnrollment> 
   });
 }
 
-export function revealWorkerCredential(
-  workspaceId: string,
-): Promise<{ credential: string; commandCenterURL: string }> {
-  return fetchJSON(`/workspaces/${workspaceId}/worker-credential`);
+export function revokeWorker(workspaceId: string): Promise<void> {
+  return fetchJSON(`/workspaces/${workspaceId}/worker-revoke`, { method: 'POST' });
 }
 
 export function getWorkspaceConfig(workspaceId: string): Promise<WorkspaceConfigSnapshot> {
@@ -271,10 +277,10 @@ export function getAgentDefinition(workspaceId: string, name: string): Promise<A
   return fetchJSON(`${agentApiPath(workspaceId, name)}/definition`);
 }
 
-export function sendAgentConversation(workspaceId: string, name: string, context: AgentConversationContext, content: string, sessionId?: string): Promise<AgentConversationState> {
+export function sendAgentConversation(workspaceId: string, name: string, context: AgentConversationContext, content: string, sessionId?: string, runAs?: string): Promise<AgentConversationState> {
   return fetchJSON(`${agentApiPath(workspaceId, name)}/conversations`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...context, content, sessionId }),
+    body: JSON.stringify({ ...context, content, sessionId, ...(!sessionId && runAs ? { runAs } : {}) }),
   });
 }
 

@@ -92,8 +92,11 @@ func validateHTTPURL(name, rawURL string) error {
 	if err != nil || u.Scheme == "" || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return fmt.Errorf("%s must be an absolute http(s) URL", name)
 	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("%s must not include a query string or fragment", name)
+	if u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("%s must be an origin without credentials, path, query string, or fragment", name)
+	}
+	if u.Scheme == "http" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" && u.Hostname() != "::1" {
+		return fmt.Errorf("%s must use https except for loopback development", name)
 	}
 	return nil
 }

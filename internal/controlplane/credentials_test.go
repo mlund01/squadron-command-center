@@ -6,27 +6,6 @@ import (
 	"testing"
 )
 
-func TestCredentialCipherRoundTrip(t *testing.T) {
-	cipher, err := newCredentialCipher([]byte("01234567890123456789012345678901"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ciphertext, err := cipher.Encrypt("worker-secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(ciphertext) == "worker-secret" {
-		t.Fatal("credential was stored as plaintext")
-	}
-	credential, err := cipher.Decrypt(ciphertext)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if credential != "worker-secret" {
-		t.Fatalf("credential = %q", credential)
-	}
-}
-
 func TestVariableCipherBindsWorkspaceAndName(t *testing.T) {
 	cipher, err := newVariableCipher([]byte("01234567890123456789012345678901"))
 	if err != nil {

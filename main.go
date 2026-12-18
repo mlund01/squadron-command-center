@@ -30,6 +30,15 @@ func main() {
 	if err != nil {
 		log.Fatalf("Deployment config: %v", err)
 	}
+	// Validate the selected auth mode before connecting to the database so a
+	// malformed deployment reports its configuration error first.
+	authCfg, err := auth.LoadFromEnv()
+	if err != nil {
+		log.Fatalf("Auth config: %v", err)
+	}
+	if deploymentCfg.Mode == deployment.ModeControlPlane && authCfg != nil && authCfg.Mode == auth.ModeBasic {
+		log.Fatal("Deployment config: BASIC_AUTH_* is not supported in control-plane mode; omit it for browser-managed local auth or configure OIDC")
+	}
 
 	// Resolve web assets: use --web-dir if provided, otherwise embedded assets
 	var webFS fs.FS
@@ -65,10 +74,6 @@ func main() {
 
 	// Load optional external auth config from env. In control-plane mode, an
 	// absent provider means browser-managed local administrator credentials.
-	authCfg, err := auth.LoadFromEnv()
-	if err != nil {
-		log.Fatalf("Auth config: %v", err)
-	}
 	var authProv *auth.Provider
 	if authCfg != nil {
 		authProv, err = auth.NewProvider(context.Background(), authCfg)
@@ -87,14 +92,12 @@ func main() {
 		authProv = auth.NewLocalProvider(controlStore, derived[:], strings.HasPrefix(deploymentCfg.PublicURL, "https://"), deploymentCfg.SetupToken)
 	} else if deploymentCfg.Mode == deployment.ModeControlPlane && authCfg.Mode == auth.ModeOIDC {
 		authProv.SetOIDCClaimStore(controlStore)
-	} else if deploymentCfg.Mode == deployment.ModeControlPlane && authCfg.Mode == auth.ModeBasic {
-		log.Fatal("Deployment config: BASIC_AUTH_* is not supported in control-plane mode; omit it for browser-managed local auth or configure OIDC")
 	}
 	if authProv != nil && controlStore != nil {
 		authProv.SetServicePrincipalStore(controlStore)
 	}
 
-	srv, err := server.New(*addr, webFS, !*disableConfigEdit, ka, authProv, deploymentCfg.PublicURL, controlStore)
+	srv, err := server.New(*addr, webFS, !*disableConfigEdit, ka, authProv, deploymentCfg.PublicURL, controlStore, deploymentCfg.MasterKey)
 	if err != nil {
 		log.Fatalf("Failed to create server: %v", err)
 	}
@@ -104,7 +107,7 @@ func main() {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 
 	go func() {
-		fmt.Printf("Commander listening on %s (web: %s)\n", *addr, webDirLabel)
+		fmt.Printf("Command Center listening on %s (web: %s)\n", *addr, webDirLabel)
 		if err := srv.Start(); err != nil {
 			log.Fatalf("Server error: %v", err)
 		}

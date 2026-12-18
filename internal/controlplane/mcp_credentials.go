@@ -16,6 +16,7 @@ var ErrMCPCredentialNotFound = errors.New("MCP credential not found")
 var ErrMCPConnectionChanged = errors.New("MCP connection URL changed; reconnect this identity")
 var ErrMCPAuthorizationServerChanged = errors.New("MCP authorization server changed; register a new client")
 var ErrMCPCredentialNeedsAction = errors.New("MCP credential needs reauthorization")
+var ErrMCPRefreshInProgress = errors.New("MCP credential refresh in progress")
 
 var mcpConnectionNamePattern = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
@@ -38,6 +39,32 @@ func (i MCPIdentity) column() (string, error) {
 	default:
 		return "", fmt.Errorf("invalid MCP credential identity kind %q", i.Kind)
 	}
+}
+
+// CanUseMCPExecutionIdentity rechecks that a selected identity is active and
+// still belongs to the workspace. This is evaluated on each worker request so
+// disabling a principal or removing workspace access cuts off tool use.
+func (s *Store) CanUseMCPExecutionIdentity(ctx context.Context, workspaceID string, identity MCPIdentity) (bool, error) {
+	if _, err := identity.column(); err != nil {
+		return false, err
+	}
+	var allowed bool
+	var err error
+	if identity.Kind == "user" {
+		err = s.pool.QueryRow(ctx, `SELECT EXISTS(
+			SELECT 1 FROM users u WHERE u.id=$2 AND u.status='active'
+			AND (u.role='admin' OR EXISTS(
+				SELECT 1 FROM workspace_user_roles r WHERE r.workspace_id=$1 AND r.user_id=u.id
+			))
+		)`, workspaceID, identity.ID).Scan(&allowed)
+	} else {
+		err = s.pool.QueryRow(ctx, `SELECT EXISTS(
+			SELECT 1 FROM service_principals sp
+			JOIN workspace_service_principals w ON w.service_principal_id=sp.id
+			WHERE sp.id=$2 AND sp.status='active' AND w.workspace_id=$1
+		)`, workspaceID, identity.ID).Scan(&allowed)
+	}
+	return allowed, err
 }
 
 // MCPSecretMaterial is never serialized into an API response or run record.
@@ -96,6 +123,7 @@ type MCPConnectionCredential struct {
 	Scopes                  []string    `json:"scopes"`
 	AccessExpiresAt         *time.Time  `json:"accessExpiresAt,omitempty"`
 	Version                 int         `json:"version"`
+	RefreshRevision         int64       `json:"-"`
 	Status                  string      `json:"status"`
 	LastSuccessfulRefreshAt *time.Time  `json:"lastSuccessfulRefreshAt,omitempty"`
 	LastErrorCode           string      `json:"lastErrorCode,omitempty"`
@@ -196,6 +224,9 @@ func (s *Store) ReplaceMCPConnectionCredential(ctx context.Context, workspaceID,
 	if err := auditMCPCredentialChange(ctx, tx, actor, "connector_authorization_connected", workspaceID, connectionName, identity, item.Version); err != nil {
 		return MCPConnectionCredential{}, err
 	}
+	if _, err := tx.Exec(ctx, `DELETE FROM connector_authorization_alerts WHERE workspace_id=$1 AND connection_name=$2 AND identity_kind=$3 AND identity_id=$4`, workspaceID, connectionName, identity.Kind, identity.ID); err != nil {
+		return MCPConnectionCredential{}, fmt.Errorf("clear connector authorization alerts: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return MCPConnectionCredential{}, fmt.Errorf("commit MCP credential replacement: %w", err)
 	}
@@ -226,9 +257,9 @@ func (s *Store) LoadActiveMCPConnectionCredential(ctx context.Context, workspace
 	var item MCPConnectionCredential
 	var ciphertext []byte
 	item.WorkspaceID, item.ConnectionName, item.Identity = workspaceID, connectionName, identity
-	err = s.pool.QueryRow(ctx, `SELECT id,method,resource_uri,issuer,scopes,credential_ciphertext,access_expires_at,version,status,last_successful_refresh_at,last_error_code,last_error_at,created_at,updated_at
+	err = s.pool.QueryRow(ctx, `SELECT id,method,resource_uri,issuer,scopes,credential_ciphertext,access_expires_at,version,refresh_revision,status,last_successful_refresh_at,last_error_code,last_error_at,created_at,updated_at
 		FROM mcp_connection_credentials WHERE workspace_id=$1 AND connection_name=$2 AND `+column+`=$3 AND revoked_at IS NULL`, workspaceID, connectionName, identity.ID).
-		Scan(&item.ID, &item.Method, &item.ResourceURI, &item.Issuer, &item.Scopes, &ciphertext, &item.AccessExpiresAt, &item.Version, &item.Status, &item.LastSuccessfulRefreshAt, &item.LastErrorCode, &item.LastErrorAt, &item.CreatedAt, &item.UpdatedAt)
+		Scan(&item.ID, &item.Method, &item.ResourceURI, &item.Issuer, &item.Scopes, &ciphertext, &item.AccessExpiresAt, &item.Version, &item.RefreshRevision, &item.Status, &item.LastSuccessfulRefreshAt, &item.LastErrorCode, &item.LastErrorAt, &item.CreatedAt, &item.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return MCPConnectionCredential{}, MCPSecretMaterial{}, ErrMCPCredentialNotFound
 	}
@@ -250,6 +281,111 @@ func (s *Store) LoadActiveMCPConnectionCredential(ctx context.Context, workspace
 		return MCPConnectionCredential{}, MCPSecretMaterial{}, err
 	}
 	return item, material, nil
+}
+
+// ClaimMCPRefreshLease allows one Command Center process to refresh an active
+// credential. A replacement or revocation invalidates the old credential ID,
+// while refresh_revision prevents an older refresh from overwriting a newer one.
+func (s *Store) ClaimMCPRefreshLease(ctx context.Context, credential MCPConnectionCredential, owner string) (bool, error) {
+	if _, err := uuid.Parse(owner); err != nil {
+		return false, fmt.Errorf("invalid MCP refresh owner")
+	}
+	command, err := s.pool.Exec(ctx, `UPDATE mcp_connection_credentials
+		SET refresh_lease_owner=$3, refresh_lease_until=NOW()+INTERVAL '30 seconds', updated_at=NOW()
+		WHERE id=$1 AND refresh_revision=$2 AND revoked_at IS NULL
+		AND status IN ('active','transient_error')
+		AND (refresh_lease_until IS NULL OR refresh_lease_until < NOW())`,
+		credential.ID, credential.RefreshRevision, owner)
+	if err != nil {
+		return false, fmt.Errorf("claim MCP refresh lease: %w", err)
+	}
+	return command.RowsAffected() == 1, nil
+}
+
+// FinishMCPRefresh rotates encrypted token material in place only when the
+// caller still owns the lease. Refresh-token rotation stays atomic with the
+// access token so a crash cannot persist only half of a response.
+func (s *Store) FinishMCPRefresh(ctx context.Context, credential MCPConnectionCredential, owner string, material MCPSecretMaterial, expiresAt *time.Time, scopes []string) (bool, error) {
+	plaintext, err := material.encode()
+	if err != nil {
+		return false, err
+	}
+	ciphertext, err := s.mcpCipher.Encrypt(credential.WorkspaceID, credential.ConnectionName, credential.Identity.Kind, credential.Identity.ID, credential.ResourceURI, credential.Version, plaintext)
+	if err != nil {
+		return false, err
+	}
+	if scopes == nil {
+		scopes = credential.Scopes
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin MCP refresh completion: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	command, err := tx.Exec(ctx, `UPDATE mcp_connection_credentials
+		SET credential_ciphertext=$4, access_expires_at=$5, scopes=$6, refresh_revision=refresh_revision+1,
+		refresh_lease_owner=NULL, refresh_lease_until=NULL, status='active',
+		last_successful_refresh_at=NOW(), last_error_code='', last_error_at=NULL, updated_at=NOW()
+		WHERE id=$1 AND refresh_revision=$2 AND refresh_lease_owner=$3
+		AND refresh_lease_until > NOW() AND revoked_at IS NULL`,
+		credential.ID, credential.RefreshRevision, owner, ciphertext, expiresAt, scopes)
+	if err != nil {
+		return false, fmt.Errorf("finish MCP refresh: %w", err)
+	}
+	if command.RowsAffected() == 1 {
+		if err := auditMCPRefresh(ctx, tx, credential, "connector_authorization_refreshed", ""); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit MCP refresh: %w", err)
+	}
+	return command.RowsAffected() == 1, nil
+}
+
+// FailMCPRefresh records only a stable error code. A revoked or replaced
+// credential is never resurrected by a late refresh response.
+func (s *Store) FailMCPRefresh(ctx context.Context, credential MCPConnectionCredential, owner, code string, needsAction bool) error {
+	status := "transient_error"
+	if needsAction {
+		status = "needs_action"
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin MCP refresh failure: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	command, err := tx.Exec(ctx, `UPDATE mcp_connection_credentials
+		SET status=$4, last_error_code=$5, last_error_at=NOW(),
+		refresh_lease_owner=NULL, refresh_lease_until=NULL, updated_at=NOW()
+		WHERE id=$1 AND refresh_revision=$2 AND refresh_lease_owner=$3 AND revoked_at IS NULL`,
+		credential.ID, credential.RefreshRevision, owner, status, code)
+	if err != nil {
+		return fmt.Errorf("record MCP refresh failure: %w", err)
+	}
+	if command.RowsAffected() == 1 {
+		if err := auditMCPRefresh(ctx, tx, credential, "connector_authorization_refresh_failed", code); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// Audit only stable metadata and error codes. Provider responses, tokens and
+// client registration secrets must never enter the audit stream.
+func auditMCPRefresh(ctx context.Context, tx pgx.Tx, credential MCPConnectionCredential, eventType, code string) error {
+	data, err := json.Marshal(map[string]any{
+		"workspaceId": credential.WorkspaceID, "connectionName": credential.ConnectionName,
+		"identityKind": credential.Identity.Kind, "identityId": credential.Identity.ID,
+		"version": credential.Version, "errorCode": code,
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO audit_events(id,event_type,data) VALUES($1,$2,$3)`, uuid.NewString(), eventType, data); err != nil {
+		return fmt.Errorf("audit MCP refresh: %w", err)
+	}
+	return nil
 }
 
 // LoadMCPClientRegistration reuses a registered client only for the same
