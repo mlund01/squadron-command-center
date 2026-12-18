@@ -193,3 +193,21 @@ worker client against a trusted TLS test server. Tests should cover:
 The transport and database integration tests exercise worker identity,
 proof, revocation, invitation replay, and certificate checks. Browser and
 deployment smoke tests should use the same HTTPS origin that workers use.
+
+## Security review
+
+The trust boundary is the public HTTPS/WSS origin and its protected backend
+hop. The worker keeps the P-256 private key; Command Center stores only its
+public key and a digest of the one-time invitation. Token exchange requires a
+signed client assertion and request proof. Every privileged HTTP call and
+WebSocket upgrade checks a short-lived, key-bound token against the current
+workspace assignment and revocation epoch. A reused proof is rejected through
+the shared database replay table. Revocation closes the local socket and
+notifies other replicas; the periodic status check fails closed if the
+notification channel is interrupted.
+
+The remaining deployment responsibility is to protect traffic after TLS
+termination at the ingress and to keep the worker's private key file out of
+images, logs, and source control. The local browser HTTP setup intentionally
+cannot enroll a worker. Key replacement requires an administrator to revoke
+and re-enroll the worker; there is no seamless key rollover.
