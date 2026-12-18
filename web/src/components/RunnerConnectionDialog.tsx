@@ -28,11 +28,18 @@ export function RunnerConnectionDialog({ freshConnection, onOpenChange, open, wo
         {freshConnection ? (
           <div className="space-y-3 text-sm">
             <p>Use this enrollment code within 10 minutes. It is shown only now.</p>
-            <div className="space-y-3 rounded-md border bg-muted p-4">
-              <ConnectionDetail label="Command Center secure WebSocket URL" value={freshConnection.commandCenterURL} />
-              <ConnectionDetail label="One-time enrollment code" value={freshConnection.enrollmentSecret} />
-            </div>
-            <p className="text-muted-foreground">Run <code className="rounded border bg-muted px-1.5 py-0.5">squadron engage</code> in the workspace and enter these values. Squadron saves its private key locally.</p>
+            {freshConnection.enrollmentBundle ? (
+              <div className="rounded-md border bg-muted p-4">
+                <p className="mb-3 text-muted-foreground">This local setup includes the one-time code and the server certificate. It does not change your machine’s trust settings.</p>
+                <LocalSetupButton value={freshConnection.enrollmentBundle} />
+              </div>
+            ) : (
+              <div className="space-y-3 rounded-md border bg-muted p-4">
+                <ConnectionDetail label="Command Center secure WebSocket URL" value={freshConnection.commandCenterURL} />
+                <ConnectionDetail label="One-time enrollment code" value={freshConnection.enrollmentSecret} />
+              </div>
+            )}
+            <p className="text-muted-foreground">Run <code className="rounded border bg-muted px-1.5 py-0.5">squadron engage</code> in the workspace and {freshConnection.enrollmentBundle ? 'paste the copied setup' : 'enter these values'}. Squadron saves its private key locally.</p>
           </div>
         ) : (
           <div className="space-y-3 py-3 text-sm">
@@ -45,6 +52,16 @@ export function RunnerConnectionDialog({ freshConnection, onOpenChange, open, wo
       </DialogContent>
     </Dialog>
   );
+}
+
+function LocalSetupButton({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    await navigator.clipboard.writeText(value);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2_000);
+  }
+  return <Button onClick={copy} size="sm" type="button" variant="outline">{copied ? <Check /> : <Copy />}{copied ? 'Copied' : 'Copy local setup'}</Button>;
 }
 
 function ConnectionDetail({ label, value }: { label: string; value: string }) {

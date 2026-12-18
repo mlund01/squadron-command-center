@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -107,7 +108,7 @@ func handleCreateWorkspace(store WorkspaceStore) http.HandlerFunc {
 	}
 }
 
-func handleProvisionWorker(store WorkspaceStore, publicURL string) http.HandlerFunc {
+func handleProvisionWorker(store WorkspaceStore, workerURL string, localWorkerCertPEM ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user, ok := currentControlPlaneUser(w, r, store)
 		if !ok {
@@ -117,7 +118,7 @@ func handleProvisionWorker(store WorkspaceStore, publicURL string) http.HandlerF
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "an administrator must enroll a worker"})
 			return
 		}
-		if !strings.HasPrefix(publicURL, "https://") {
+		if !strings.HasPrefix(workerURL, "https://") {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "configure an HTTPS Command Center URL before enrolling a worker"})
 			return
 		}
@@ -135,7 +136,16 @@ func handleProvisionWorker(store WorkspaceStore, publicURL string) http.HandlerF
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusCreated, map[string]any{"enrollmentSecret": invitation.Secret, "expiresAt": invitation.ExpiresAt, "commandCenterURL": websocketURL(publicURL)})
+		result := map[string]any{"enrollmentSecret": invitation.Secret, "expiresAt": invitation.ExpiresAt, "commandCenterURL": websocketURL(workerURL)}
+		if len(localWorkerCertPEM) > 0 && localWorkerCertPEM[0] != "" {
+			bundle, err := json.Marshal(map[string]string{"commandCenterURL": websocketURL(workerURL), "enrollmentSecret": invitation.Secret, "serverCertificate": localWorkerCertPEM[0]})
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "unable to prepare enrollment bundle"})
+				return
+			}
+			result["enrollmentBundle"] = "squadron-enroll-v1:" + base64.RawURLEncoding.EncodeToString(bundle)
+		}
+		writeJSON(w, http.StatusCreated, result)
 	}
 }
 

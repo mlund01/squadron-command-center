@@ -50,7 +50,7 @@ func commanderVersion() string {
 
 // RegisterRoutes registers all REST API endpoints.
 // ka is an optional KeepAlive for managed lifecycle (nil to disable).
-func RegisterRoutes(mux *http.ServeMux, h *hub.Hub, ka *keepalive.KeepAlive, publicURL string, workspaceStore WorkspaceStore) {
+func RegisterRoutes(mux *http.ServeMux, h *hub.Hub, ka *keepalive.KeepAlive, publicURL string, workspaceStore WorkspaceStore, workerURL, localWorkerCertPEM string) {
 	// Server info
 	mux.HandleFunc("GET /api/info", handleInfo(publicURL))
 	if workspaceStore != nil {
@@ -110,7 +110,7 @@ func RegisterRoutes(mux *http.ServeMux, h *hub.Hub, ka *keepalive.KeepAlive, pub
 			mux.HandleFunc("PUT /api/workspaces/{id}/missions/{name}/schedules/{scheduleId}", requireWorkspaceRole(authorizationStore, "manager", handleMissionSchedule(scheduleStore)))
 			mux.HandleFunc("DELETE /api/workspaces/{id}/missions/{name}/schedules/{scheduleId}", requireWorkspaceRole(authorizationStore, "manager", handleMissionSchedule(scheduleStore)))
 		}
-		mux.HandleFunc("POST /api/workspaces/{id}/worker-enrollment", handleProvisionWorker(workspaceStore, publicURL))
+		mux.HandleFunc("POST /api/workspaces/{id}/worker-enrollment", handleProvisionWorker(workspaceStore, workerURL, localWorkerCertPEM))
 		mux.HandleFunc("POST /api/workspaces/{id}/worker-revoke", handleRevokeWorker(workspaceStore, h))
 		if adminStore, ok := workspaceStore.(AdminStore); ok {
 			mux.HandleFunc("GET /api/admin/users", handleAdminUsers(adminStore))

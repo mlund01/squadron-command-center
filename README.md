@@ -19,6 +19,9 @@ Command Center validates its deployment contract at boot:
 | `COMMAND_CENTER_MASTER_KEY` | Yes | Hex or base64 encoded key of at least 32 bytes; supplied by your secret manager. |
 | OIDC variables | No | Uses your external identity provider instead of local passwords. |
 | `COMMAND_CENTER_SETUP_TOKEN` | No | Requires this one-time token when claiming the instance through local setup. |
+| `COMMAND_CENTER_LOCAL_WORKER_TLS_DIR` | Local development only | Enables an automatically generated, persistent loopback worker certificate stored in this directory. |
+| `COMMAND_CENTER_LOCAL_WORKER_TLS_URL` | Local development only | Worker HTTPS origin; defaults to `https://localhost:8443`. |
+| `COMMAND_CENTER_LOCAL_WORKER_TLS_ADDR` | Local development only | Worker TLS listen address; defaults to `127.0.0.1:8443` for a host process. Compose sets `:8443` inside its container and publishes the port only on loopback. |
 
 Git and object storage are not required to boot Command Center. They can be
 configured independently as those integrations are enabled; no unused
@@ -77,9 +80,19 @@ random key (`openssl rand -hex 32`), then run `docker compose up --build`.
 Open `http://localhost:8080/setup` to claim the first administrator account.
 The Compose file starts a local PostgreSQL instance with development-only
 credentials; replace those before exposing it beyond your machine.
-The local HTTP setup can manage workspaces but cannot enroll a worker. To test
-worker connections locally, serve Command Center through a trusted HTTPS/WSS
-endpoint and set `COMMAND_CENTER_PUBLIC_URL` to that HTTPS origin.
+The local UI stays at `http://localhost:8080`. Compose also starts a separate
+worker-only TLS endpoint at `https://localhost:8443`. Command Center creates a
+self-signed **server certificate** and keeps it in the `command-center-local-tls`
+volume. Select **Connect runner**, copy the one-time local setup, then run
+`squadron engage` in the Squadron project and paste it. The worker pins that
+exact certificate and still checks the server name and expiry; nothing is
+installed in the operating system trust store. Keep the TLS volume across
+restarts. Removing it changes the certificate and requires re-enrolling the
+worker. The development ports are published only on `127.0.0.1`.
+
+You can still use a trusted HTTPS ingress locally instead of the local worker
+endpoint. For a private CA, configure `SQUADRON_COMMAND_CENTER_CA_FILE` on the
+worker before enrollment.
 
 ### Production container
 

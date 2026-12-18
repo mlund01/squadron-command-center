@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io/fs"
 	"log"
@@ -21,11 +22,21 @@ import (
 // Server is the main HTTP server that serves the React frontend,
 // REST API, and WebSocket endpoint.
 type Server struct {
-	httpServer       *http.Server
-	hub              *hub.Hub
-	scheduler        *scheduling.Scheduler
-	revocationStore  *controlplane.Store
-	revocationCancel context.CancelFunc
+	httpServer        *http.Server
+	localWorkerServer *http.Server
+	hub               *hub.Hub
+	scheduler         *scheduling.Scheduler
+	revocationStore   *controlplane.Store
+	revocationCancel  context.CancelFunc
+}
+
+// LocalWorkerTLS is an opt-in loopback endpoint for development. Its server
+// certificate is pinned by the worker instead of installed in the OS trust store.
+type LocalWorkerTLS struct {
+	URL            string
+	Addr           string
+	Certificate    tls.Certificate
+	CertificatePEM string
 }
 
 // New creates a new Server listening on the given address.
@@ -33,14 +44,22 @@ type Server struct {
 // ka is an optional KeepAlive for managed lifecycle (nil to disable).
 // authProv is an optional OIDC auth provider; when non-nil, all non-/ws
 // traffic is gated behind a login cookie.
-func New(addr string, webFS fs.FS, allowConfigEdit bool, ka *keepalive.KeepAlive, authProv *auth.Provider, publicURL string, controlStore *controlplane.Store, masterKey []byte) (*Server, error) {
+func New(addr string, webFS fs.FS, allowConfigEdit bool, ka *keepalive.KeepAlive, authProv *auth.Provider, publicURL string, controlStore *controlplane.Store, masterKey []byte, localTLS ...*LocalWorkerTLS) (*Server, error) {
+	var local *LocalWorkerTLS
+	if len(localTLS) > 0 {
+		local = localTLS[0]
+	}
+	workerURL := publicURL
+	if local != nil {
+		workerURL = local.URL
+	}
 	h := hub.New(allowConfigEdit)
 	var workerAccess *workeraccess.Service
 	if controlStore != nil {
 		h = hub.New(allowConfigEdit, controlStore)
-		if strings.HasPrefix(publicURL, "https://") {
+		if strings.HasPrefix(workerURL, "https://") {
 			var err error
-			workerAccess, err = workeraccess.NewService(controlStore, masterKey, publicURL)
+			workerAccess, err = workeraccess.NewService(controlStore, masterKey, workerURL)
 			if err != nil {
 				return nil, fmt.Errorf("worker access: %w", err)
 			}
@@ -53,7 +72,11 @@ func New(addr string, webFS fs.FS, allowConfigEdit bool, ka *keepalive.KeepAlive
 	// Inner mux: API + SPA + (if enabled) auth endpoints. This is what gets
 	// wrapped by the auth middleware.
 	innerMux := http.NewServeMux()
-	api.RegisterRoutes(innerMux, h, ka, publicURL, controlStore)
+	localCertPEM := ""
+	if local != nil {
+		localCertPEM = local.CertificatePEM
+	}
+	api.RegisterRoutes(innerMux, h, ka, publicURL, controlStore, workerURL, localCertPEM)
 	fileServer := http.FileServer(http.FS(webFS))
 	innerMux.HandleFunc("/", spaFallback(webFS, fileServer))
 
@@ -97,7 +120,7 @@ func New(addr string, webFS fs.FS, allowConfigEdit bool, ka *keepalive.KeepAlive
 	if workerAccess != nil {
 		revocationStore = controlStore
 	}
-	return &Server{
+	server := &Server{
 		httpServer: &http.Server{
 			Addr:    addr,
 			Handler: outerMux,
@@ -105,7 +128,32 @@ func New(addr string, webFS fs.FS, allowConfigEdit bool, ka *keepalive.KeepAlive
 		hub:             h,
 		scheduler:       scheduleRunner,
 		revocationStore: revocationStore,
-	}, nil
+	}
+	if local != nil {
+		server.httpServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if workerEndpoint(r.URL.Path) {
+				http.NotFound(w, r)
+				return
+			}
+			outerMux.ServeHTTP(w, r)
+		})
+		server.localWorkerServer = &http.Server{
+			Addr: local.Addr,
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !workerEndpoint(r.URL.Path) {
+					http.NotFound(w, r)
+					return
+				}
+				outerMux.ServeHTTP(w, r)
+			}),
+			TLSConfig: &tls.Config{Certificates: []tls.Certificate{local.Certificate}, MinVersion: tls.VersionTLS12},
+		}
+	}
+	return server, nil
+}
+
+func workerEndpoint(path string) bool {
+	return path == "/ws" || strings.HasPrefix(path, "/internal/worker/")
 }
 
 func claimGate(next http.Handler, store *controlplane.Store, authProv *auth.Provider) http.Handler {
@@ -205,6 +253,17 @@ func (s *Server) Start() error {
 		s.revocationCancel = cancel
 		go s.watchWorkerRevocations(ctx)
 	}
+	if s.localWorkerServer != nil {
+		errors := make(chan error, 2)
+		go func() { errors <- s.localWorkerServer.ListenAndServeTLS("", "") }()
+		go func() { errors <- s.httpServer.ListenAndServe() }()
+		err := <-errors
+		if err != nil && err != http.ErrServerClosed {
+			s.Stop()
+			return fmt.Errorf("listen: %w", err)
+		}
+		return nil
+	}
 	if err := s.httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return fmt.Errorf("listen: %w", err)
 	}
@@ -219,6 +278,9 @@ func (s *Server) Stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	s.httpServer.Shutdown(ctx)
+	if s.localWorkerServer != nil {
+		s.localWorkerServer.Shutdown(ctx)
+	}
 	s.scheduler.Stop()
 	s.hub.Stop()
 }

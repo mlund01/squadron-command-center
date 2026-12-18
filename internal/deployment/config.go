@@ -22,11 +22,14 @@ const (
 // in this boundary prevents future worker configuration from leaking into the
 // server deployment contract.
 type Config struct {
-	Mode        string
-	PublicURL   string
-	DatabaseURL string
-	MasterKey   []byte
-	SetupToken  string
+	Mode               string
+	PublicURL          string
+	LocalWorkerTLSDir  string
+	LocalWorkerTLSURL  string
+	LocalWorkerTLSAddr string
+	DatabaseURL        string
+	MasterKey          []byte
+	SetupToken         string
 }
 
 // LoadFromEnv loads deployment configuration. Legacy mode preserves the
@@ -42,10 +45,11 @@ func LoadFromEnv() (*Config, error) {
 	}
 
 	cfg := &Config{
-		Mode:        mode,
-		PublicURL:   strings.TrimRight(strings.TrimSpace(os.Getenv("COMMAND_CENTER_PUBLIC_URL")), "/"),
-		DatabaseURL: strings.TrimSpace(os.Getenv("COMMAND_CENTER_DATABASE_URL")),
-		SetupToken:  strings.TrimSpace(os.Getenv("COMMAND_CENTER_SETUP_TOKEN")),
+		Mode:              mode,
+		PublicURL:         strings.TrimRight(strings.TrimSpace(os.Getenv("COMMAND_CENTER_PUBLIC_URL")), "/"),
+		LocalWorkerTLSDir: strings.TrimSpace(os.Getenv("COMMAND_CENTER_LOCAL_WORKER_TLS_DIR")),
+		DatabaseURL:       strings.TrimSpace(os.Getenv("COMMAND_CENTER_DATABASE_URL")),
+		SetupToken:        strings.TrimSpace(os.Getenv("COMMAND_CENTER_SETUP_TOKEN")),
 	}
 
 	if cfg.PublicURL != "" {
@@ -55,6 +59,9 @@ func LoadFromEnv() (*Config, error) {
 	}
 
 	if mode == ModeLegacy {
+		if cfg.LocalWorkerTLSDir != "" {
+			return nil, fmt.Errorf("local worker TLS requires control-plane mode")
+		}
 		return cfg, nil
 	}
 
@@ -75,6 +82,24 @@ func LoadFromEnv() (*Config, error) {
 	if err := validatePostgresURL(cfg.DatabaseURL); err != nil {
 		return nil, err
 	}
+	if cfg.LocalWorkerTLSDir != "" {
+		public, _ := url.Parse(cfg.PublicURL)
+		if public.Scheme != "http" || !isLoopbackHost(public.Hostname()) {
+			return nil, fmt.Errorf("local worker TLS requires a loopback HTTP Command Center public URL")
+		}
+		cfg.LocalWorkerTLSURL = strings.TrimRight(strings.TrimSpace(os.Getenv("COMMAND_CENTER_LOCAL_WORKER_TLS_URL")), "/")
+		if cfg.LocalWorkerTLSURL == "" {
+			cfg.LocalWorkerTLSURL = "https://localhost:8443"
+		}
+		workerURL, err := url.Parse(cfg.LocalWorkerTLSURL)
+		if err != nil || workerURL.Scheme != "https" || !isLoopbackHost(workerURL.Hostname()) || workerURL.Path != "" || workerURL.RawQuery != "" || workerURL.Fragment != "" || workerURL.User != nil {
+			return nil, fmt.Errorf("COMMAND_CENTER_LOCAL_WORKER_TLS_URL must be a loopback HTTPS origin")
+		}
+		cfg.LocalWorkerTLSAddr = strings.TrimSpace(os.Getenv("COMMAND_CENTER_LOCAL_WORKER_TLS_ADDR"))
+		if cfg.LocalWorkerTLSAddr == "" {
+			cfg.LocalWorkerTLSAddr = "127.0.0.1:8443"
+		}
+	}
 
 	key, err := decodeSecret(masterKey)
 	if err != nil {
@@ -85,6 +110,10 @@ func LoadFromEnv() (*Config, error) {
 	}
 	cfg.MasterKey = key
 	return cfg, nil
+}
+
+func isLoopbackHost(host string) bool {
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
 func validateHTTPURL(name, rawURL string) error {

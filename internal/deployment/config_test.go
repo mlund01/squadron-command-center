@@ -95,3 +95,27 @@ func TestLoadFromEnvAllowsLoopbackHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLocalWorkerTLSIsLoopbackOnly(t *testing.T) {
+	t.Setenv("COMMAND_CENTER_MODE", ModeControlPlane)
+	t.Setenv("COMMAND_CENTER_PUBLIC_URL", "http://localhost:8080")
+	t.Setenv("COMMAND_CENTER_DATABASE_URL", "postgres://user:pass@localhost:5432/command_center")
+	t.Setenv("COMMAND_CENTER_MASTER_KEY", hex.EncodeToString(make([]byte, 32)))
+	t.Setenv("COMMAND_CENTER_LOCAL_WORKER_TLS_DIR", t.TempDir())
+	config, err := LoadFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.LocalWorkerTLSURL != "https://localhost:8443" || config.LocalWorkerTLSAddr != "127.0.0.1:8443" {
+		t.Fatalf("local worker TLS defaults: %#v", config)
+	}
+	t.Setenv("COMMAND_CENTER_LOCAL_WORKER_TLS_URL", "https://remote.example:8443")
+	if _, err := LoadFromEnv(); err == nil {
+		t.Fatal("accepted remote local-worker endpoint")
+	}
+	t.Setenv("COMMAND_CENTER_LOCAL_WORKER_TLS_URL", "https://localhost:8443")
+	t.Setenv("COMMAND_CENTER_PUBLIC_URL", "https://command.example.com")
+	if _, err := LoadFromEnv(); err == nil {
+		t.Fatal("accepted local-worker mode with remote UI")
+	}
+}

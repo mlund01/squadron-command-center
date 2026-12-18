@@ -3,10 +3,12 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,6 +178,36 @@ func TestProvisionWorkerForAdmin(t *testing.T) {
 	}
 	if payload.CommandCenterURL != "wss://command.example.com/ws" || payload.EnrollmentSecret != store.invitation.Secret {
 		t.Fatalf("command center URL = %q", payload.CommandCenterURL)
+	}
+}
+
+func TestProvisionWorkerIncludesLocalCertificateBundle(t *testing.T) {
+	store := &fakeWorkspaceStore{user: controlplane.User{ID: "user-1", Role: controlplane.RoleAdmin}}
+	request := authenticatedRequest(http.MethodPost, "/api/workspaces/workspace-1/worker-enrollment", nil)
+	request.SetPathValue("id", "workspace-1")
+	response := httptest.NewRecorder()
+	handleProvisionWorker(store, "https://localhost:8443", "local-certificate")(response, request)
+	if response.Code != http.StatusCreated || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("local enrollment response: %d", response.Code)
+	}
+	var payload struct {
+		EnrollmentBundle string `json:"enrollmentBundle"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	encoded := strings.TrimPrefix(payload.EnrollmentBundle, "squadron-enroll-v1:")
+	data, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil || encoded == payload.EnrollmentBundle {
+		t.Fatalf("invalid local enrollment bundle: %v", err)
+	}
+	var bundle struct {
+		CommandCenterURL  string `json:"commandCenterURL"`
+		EnrollmentSecret  string `json:"enrollmentSecret"`
+		ServerCertificate string `json:"serverCertificate"`
+	}
+	if json.Unmarshal(data, &bundle) != nil || bundle.CommandCenterURL != "wss://localhost:8443/ws" || bundle.EnrollmentSecret != store.invitation.Secret || bundle.ServerCertificate != "local-certificate" {
+		t.Fatal("local enrollment bundle does not bind the URL, invitation, and certificate")
 	}
 }
 

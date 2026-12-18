@@ -14,15 +14,22 @@ its authorized operations.
 All network traffic between the worker and Command Center, from enrollment
 through renewal and steady-state WebSocket and HTTP requests, uses authenticated
 TLS. Workers connect to the configured HTTPS/WSS origin and verify its server
-certificate using the platform trust store or an explicitly configured trust
-anchor. There is no `http://`, `ws://`, or insecure-skip-verify worker mode.
+certificate using the platform trust store, an explicitly configured trust
+anchor, or a pinned self-signed leaf certificate supplied with a loopback-only
+enrollment bundle. The pinned certificate is checked with normal TLS chain,
+hostname, and expiry verification. There is no `http://`, `ws://`, or
+insecure-skip-verify worker mode.
 Local integration tests use a trusted TLS test server. If an ingress terminates
 TLS, the ingress-to-application hop must also have encrypted transport or
 remain within the same machine's trusted network boundary. A deployment with
 an unprotected remote backend hop does not meet this requirement. The browser's local HTTP development
 setting does not permit a plaintext worker channel.
-Local development therefore needs a trusted HTTPS endpoint (for example, a
-local TLS proxy) before a worker enrolls.
+For local development, Command Center can create a worker-only TLS endpoint
+and persist its self-signed server certificate in a local volume. Its browser
+UI remains on loopback HTTP. The one-time setup bundle carries the server
+certificate and enrollment secret to the worker; the certificate is pinned in
+the owner-only local worker profile. No OS trust-store or private CA setup is
+required. The certificate volume must persist across restarts.
 
 The worker uses a key-bound application credential rather than an mTLS client
 certificate. mTLS is a valid alternative, but it would require every ingress

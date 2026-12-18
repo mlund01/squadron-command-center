@@ -4,6 +4,9 @@ services:
     environment:
       COMMAND_CENTER_MODE: ${COMMAND_CENTER_MODE}
       COMMAND_CENTER_PUBLIC_URL: ${COMMAND_CENTER_PUBLIC_URL}
+      COMMAND_CENTER_LOCAL_WORKER_TLS_DIR: ${COMMAND_CENTER_LOCAL_WORKER_TLS_DIR:-}
+      COMMAND_CENTER_LOCAL_WORKER_TLS_URL: ${COMMAND_CENTER_LOCAL_WORKER_TLS_URL:-}
+      COMMAND_CENTER_LOCAL_WORKER_TLS_ADDR: ${COMMAND_CENTER_LOCAL_WORKER_TLS_ADDR:-}
       COMMAND_CENTER_DATABASE_URL: ${COMMAND_CENTER_DATABASE_URL}
       COMMAND_CENTER_MASTER_KEY: ${COMMAND_CENTER_MASTER_KEY}
       COMMAND_CENTER_SETUP_TOKEN: ${COMMAND_CENTER_SETUP_TOKEN:-}
@@ -13,7 +16,10 @@ services:
       OAUTH_REDIRECT_URL: ${OAUTH_REDIRECT_URL:-}
       OAUTH_COOKIE_SECRET: ${OAUTH_COOKIE_SECRET:-}
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - command-center-local-tls:/var/lib/command-center/local-tls
     depends_on:
       postgres:
         condition: service_healthy
@@ -34,3 +40,4 @@ services:
 
 volumes:
   command-center-postgres:
+  command-center-local-tls:

@@ -16,6 +16,7 @@ import (
 	"commander/internal/controlplane"
 	"commander/internal/deployment"
 	"commander/internal/keepalive"
+	"commander/internal/localtls"
 	"commander/internal/server"
 )
 
@@ -97,7 +98,15 @@ func main() {
 		authProv.SetServicePrincipalStore(controlStore)
 	}
 
-	srv, err := server.New(*addr, webFS, !*disableConfigEdit, ka, authProv, deploymentCfg.PublicURL, controlStore, deploymentCfg.MasterKey)
+	var localWorkerTLS *server.LocalWorkerTLS
+	if deploymentCfg.LocalWorkerTLSDir != "" {
+		certificate, certPEM, err := localtls.LoadOrCreate(deploymentCfg.LocalWorkerTLSDir)
+		if err != nil {
+			log.Fatalf("Local worker TLS: %v", err)
+		}
+		localWorkerTLS = &server.LocalWorkerTLS{URL: deploymentCfg.LocalWorkerTLSURL, Addr: deploymentCfg.LocalWorkerTLSAddr, Certificate: certificate, CertificatePEM: certPEM}
+	}
+	srv, err := server.New(*addr, webFS, !*disableConfigEdit, ka, authProv, deploymentCfg.PublicURL, controlStore, deploymentCfg.MasterKey, localWorkerTLS)
 	if err != nil {
 		log.Fatalf("Failed to create server: %v", err)
 	}

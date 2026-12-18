@@ -14,9 +14,12 @@ RUN go mod download
 COPY . .
 COPY --from=web /web/dist ./web/dist
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/commander .
+RUN mkdir -p /out/local-tls
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/commander /commander
+COPY --chown=65532:65532 --from=build /out/local-tls /var/lib/command-center/local-tls
 ENV COMMAND_CENTER_MODE=control-plane
 EXPOSE 8080
+EXPOSE 8443
 ENTRYPOINT ["/commander", "-addr", ":8080"]

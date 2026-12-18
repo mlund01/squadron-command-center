@@ -26,6 +26,7 @@ export interface WorkerEnrollment {
   enrollmentSecret: string;
   expiresAt: string;
   commandCenterURL: string;
+  enrollmentBundle?: string;
 }
 
 export interface CurrentUser {
