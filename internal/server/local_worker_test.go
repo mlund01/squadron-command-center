@@ -27,3 +27,20 @@ func TestLocalWorkerEndpointSeparatesBrowserAndWorkerRoutes(t *testing.T) {
 		t.Fatalf("worker endpoint exposed browser UI: %d", response.Code)
 	}
 }
+
+func TestInsecureLocalWorkerSharesBrowserListener(t *testing.T) {
+	web := fstest.MapFS{"index.html": {Data: []byte("app")}}
+	server, err := New("127.0.0.1:0", web, false, nil, nil, "http://localhost:8080", nil, nil,
+		&LocalWorkerEndpoint{URL: "http://localhost:8080", InsecureLocal: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if server.localWorkerServer != nil {
+		t.Fatal("insecure local transport should use the main listener")
+	}
+	response := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ws", nil))
+	if response.Code == http.StatusNotFound {
+		t.Fatal("main listener rejected the worker route")
+	}
+}

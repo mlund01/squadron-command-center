@@ -1,105 +1,164 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Check, Copy, Server } from 'lucide-react';
+import { Check, Copy } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { provisionWorker, revokeWorker, workerConnectionInfo } from '@/api/client';
 import type { Workspace } from '@/api/types';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 
+const unpaired = { label: 'Not connected', dot: 'bg-muted-foreground' };
+const runnerStatus = {
+  connected: { label: 'Connected', dot: 'bg-emerald-500' },
+  disconnected: { label: 'Offline', dot: 'bg-destructive' },
+  pending: { label: 'Connecting', dot: 'bg-amber-500' },
+  revoked: unpaired,
+};
+
 export function RunnerConnectionCard({ workspace }: { workspace: Workspace }) {
   const queryClient = useQueryClient();
-  const [pairingCode, setPairingCode] = useState('');
-  const [copied, setCopied] = useState(false);
-  const needsRunner = !workspace.worker || workspace.worker.status === 'revoked';
-  const connection = useQuery({
-    queryKey: ['worker-connection-info', workspace.id],
-    queryFn: () => workerConnectionInfo(workspace.id),
-    enabled: needsRunner,
-  });
-  const pair = useMutation({
-    mutationFn: () => provisionWorker(workspace.id, pairingCode.trim()),
-    onSuccess: () => {
-      setPairingCode('');
-      queryClient.invalidateQueries({ queryKey: ['workspaces'] });
-    },
-  });
+  const worker = workspace.worker?.status === 'revoked' ? undefined : workspace.worker;
+  const status = worker ? runnerStatus[worker.status] : unpaired;
   const revoke = useMutation({
     mutationFn: () => revokeWorker(workspace.id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['workspaces'] }),
   });
 
+  return (
+    <Card aria-labelledby="runner-settings-title" className="gap-0 py-0 lg:col-span-2" id="runner-connection">
+      <CardHeader className="flex flex-wrap items-center justify-between gap-2 px-4 py-4 sm:px-5">
+        <h2 className="text-sm font-semibold" id="runner-settings-title">Runner connection</h2>
+        <span className="inline-flex items-center gap-2 text-xs text-muted-foreground" role="status">
+          <span aria-hidden="true" className={cn('size-1.5 rounded-full', status.dot)} />
+          {status.label}
+        </span>
+      </CardHeader>
+      <CardContent className="@container border-t px-0">
+        {worker ? (
+          <div className="space-y-2 px-4 py-3 sm:px-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-muted-foreground">
+                {worker.lastSeenAt
+                  ? `Last seen ${new Date(worker.lastSeenAt).toLocaleString()}`
+                  : 'Waiting for the runner to connect.'}
+              </p>
+              <Button className="text-destructive" disabled={revoke.isPending} onClick={() => revoke.mutate()} size="sm" type="button" variant="outline">
+                {revoke.isPending ? 'Revoking…' : 'Revoke runner'}
+              </Button>
+            </div>
+            {revoke.isError && <p className="text-xs text-destructive" role="alert">{revoke.error.message}</p>}
+          </div>
+        ) : (
+          <RunnerPairingForm workspaceId={workspace.id} />
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function RunnerPairingForm({ workspaceId }: { workspaceId: string }) {
+  const queryClient = useQueryClient();
+  const [pairingCode, setPairingCode] = useState('');
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const connection = useQuery({
+    queryKey: ['worker-connection-info', workspaceId],
+    queryFn: () => workerConnectionInfo(workspaceId),
+  });
+  const url = connection.data?.commandCenterURL;
+  const pair = useMutation({
+    mutationFn: (code: string) => provisionWorker(workspaceId, code),
+    onSuccess: () => {
+      setPairingCode('');
+      return queryClient.invalidateQueries({ queryKey: ['workspaces'] });
+    },
+  });
+
   async function copyURL() {
-    if (!connection.data) return;
-    await navigator.clipboard.writeText(connection.data.commandCenterURL);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 2_000);
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopyState('copied');
+    } catch {
+      setCopyState('failed');
+    }
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pairingCode.trim()) pair.mutate();
+    const code = pairingCode.trim();
+    if (url && code && !pair.isPending) pair.mutate(code);
   }
 
-  const status = needsRunner ? 'Not connected' : workspace.worker!.status === 'pending' ? 'Connecting' : workspace.worker!.status;
-  return <Card className="lg:col-span-2" id="runner-connection">
-    <CardHeader>
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5"><Server className="size-4 text-muted-foreground" /><CardTitle>Runner</CardTitle></div>
-          <CardDescription className="mt-2">The Squadron worker assigned to this workspace.</CardDescription>
-        </div>
-        <div className="flex items-center gap-2 rounded-md border px-2.5 py-1 text-xs text-muted-foreground">
-          <span className={cn('size-2 rounded-full', status === 'connected' ? 'bg-emerald-500' : status === 'Connecting' ? 'bg-amber-500' : 'bg-muted-foreground')} />
-          <span className="capitalize">{status}</span>
+  return (
+    <div className="divide-y divide-border">
+      <div className="grid gap-2 px-4 py-4 sm:px-5 @min-[33rem]:grid-cols-[8.5rem_minmax(0,1fr)] @min-[33rem]:gap-4">
+        <h3 className="text-sm font-medium">Start the runner</h3>
+        <div className="max-w-xl space-y-2">
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            Run <code className="font-medium text-foreground">squadron engage</code> in your project directory and paste this URL when prompted.
+          </p>
+          {url && (
+            <div className="flex min-h-9 items-center gap-2 rounded-md border bg-muted/30 pl-3 pr-1">
+              <code className="min-w-0 flex-1 break-all py-2 text-xs">{url}</code>
+              <Button className="min-w-[5.5rem]" onClick={copyURL} size="xs" type="button" variant="ghost">
+                {copyState === 'copied' ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+                <span aria-live="polite">{copyState === 'copied' ? 'Copied' : 'Copy URL'}</span>
+              </Button>
+            </div>
+          )}
+          {connection.isPending && <p className="text-xs text-muted-foreground" role="status">Loading runner URL…</p>}
+          {!connection.isPending && !url && (
+            <p className="text-xs text-destructive" role="alert">{connection.error?.message ?? 'Runner URL unavailable.'}</p>
+          )}
+          {copyState === 'failed' && <p className="text-xs text-muted-foreground" role="status">Select the URL to copy it manually.</p>}
+          {url?.startsWith('ws://') && <p className="text-xs text-muted-foreground">Local only · unencrypted</p>}
         </div>
       </div>
-    </CardHeader>
-    <CardContent>
-      {needsRunner ? <div className="grid gap-6 md:grid-cols-2 md:gap-10">
-        <section className="space-y-3">
-          <div>
-            <h3 className="text-sm font-medium">Start your worker</h3>
-            <p className="mt-1 text-sm text-muted-foreground">Run <code className="rounded bg-muted px-1.5 py-0.5 text-xs">squadron engage</code> in the project directory. Enter this URL when prompted.</p>
-          </div>
-          {connection.isLoading && <p className="text-sm text-muted-foreground">Loading connection URL…</p>}
-          {connection.isError && <p className="text-sm text-destructive">Connection URL unavailable. Check the worker transport settings.</p>}
-          {connection.data && <div className="flex min-w-0 items-center gap-2 rounded-md border bg-muted/40 p-2">
-            <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap px-1 text-xs">{connection.data.commandCenterURL}</code>
-            <Button aria-label="Copy worker URL" onClick={copyURL} size="icon-sm" title={copied ? 'Copied' : 'Copy worker URL'} type="button" variant="ghost">{copied ? <Check /> : <Copy />}</Button>
-          </div>}
-          {connection.isError && <p className="text-sm text-destructive">Unable to load the worker URL.</p>}
-          {connection.data?.commandCenterURL.startsWith('ws://') && <p className="text-xs text-muted-foreground">Local connection · available only on this machine</p>}
-        </section>
-        <section className="space-y-3">
-          <div>
-            <h3 className="text-sm font-medium">Pair this workspace</h3>
-            <p className="mt-1 text-sm text-muted-foreground">Squadron will show a pairing code. Enter it here, then return to the terminal to connect.</p>
-          </div>
-          {pair.isSuccess ? <div className="rounded-md border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-sm" role="status">
-            <p className="font-medium text-foreground">Code added</p>
-            <p className="mt-0.5 text-muted-foreground">Press Enter in the worker terminal to finish connecting.</p>
-          </div> : <form className="flex flex-wrap items-end gap-2" onSubmit={submit}>
-            <label className="min-w-52 flex-1 space-y-1.5 text-xs font-medium" htmlFor="runner-pairing-code">
-              <span>Pairing code</span>
-              <Input autoComplete="off" id="runner-pairing-code" onChange={(event) => setPairingCode(event.target.value)} placeholder="Paste code from Squadron" value={pairingCode} />
-            </label>
-            <Button disabled={!pairingCode.trim() || pair.isPending} type="submit">{pair.isPending ? 'Adding…' : 'Pair runner'}</Button>
-          </form>}
-          <p className="text-xs text-muted-foreground">Codes are valid for 10 minutes after you add them.</p>
-          {pair.isError && <p className="text-sm text-destructive">{pair.error instanceof Error ? pair.error.message : 'Unable to add pairing code.'}</p>}
-        </section>
-      </div> : <div className="flex flex-wrap items-center justify-between gap-4 text-sm">
-        <div>
-          <p>{workspace.worker!.status === 'connected' ? 'The runner is connected and ready.' : workspace.worker!.status === 'pending' ? 'The runner is enrolled and connecting.' : 'The runner is disconnected.'}</p>
-          <p className="mt-1 text-xs text-muted-foreground">Its signing key stays on the worker.</p>
-          {workspace.worker?.lastSeenAt && <p className="mt-1 text-xs text-muted-foreground">Last seen {new Date(workspace.worker.lastSeenAt).toLocaleString()}</p>}
-        </div>
-        <Button disabled={revoke.isPending} onClick={() => revoke.mutate()} size="sm" type="button" variant="destructive">{revoke.isPending ? 'Revoking…' : 'Revoke runner'}</Button>
-        {revoke.isError && <p className="w-full text-sm text-destructive">Unable to revoke runner.</p>}
-      </div>}
-    </CardContent>
-  </Card>;
+      {url && (
+        <form className="grid gap-2 px-4 py-4 sm:px-5 @min-[33rem]:grid-cols-[8.5rem_minmax(0,1fr)] @min-[33rem]:gap-4" onSubmit={submit}>
+          {pair.isSuccess ? (
+            <>
+              <h3 className="text-sm font-medium">Finish pairing</h3>
+              <div className="max-w-xl space-y-2">
+                <p className="text-xs leading-relaxed" role="status">
+                  <Check aria-hidden="true" className="mr-1 inline size-3.5 text-emerald-600" />
+                  Code saved. Press Enter in the Squadron terminal within 10 minutes.
+                </p>
+                <Button onClick={() => pair.reset()} size="xs" type="button" variant="outline">Use another code</Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <label className="text-sm font-medium @min-[33rem]:pt-2" htmlFor="runner-pairing-code">Pairing code</label>
+              <div className="max-w-xl space-y-2">
+                <div className="flex flex-wrap items-start gap-2">
+                  <Input
+                    aria-describedby={pair.isError ? 'runner-pairing-error' : undefined}
+                    aria-invalid={pair.isError}
+                    autoComplete="off"
+                    className="min-w-40 flex-1"
+                    disabled={pair.isPending}
+                    id="runner-pairing-code"
+                    onChange={(event) => {
+                      setPairingCode(event.target.value);
+                      if (pair.isError) pair.reset();
+                    }}
+                    placeholder="Code from terminal"
+                    spellCheck={false}
+                    value={pairingCode}
+                  />
+                  <Button disabled={!pairingCode.trim() || pair.isPending} type="submit">
+                    {pair.isPending ? 'Saving…' : 'Pair runner'}
+                  </Button>
+                </div>
+                {pair.isError && <p className="text-xs text-destructive" id="runner-pairing-error" role="alert">{pair.error.message}</p>}
+              </div>
+            </>
+          )}
+        </form>
+      )}
+    </div>
+  );
 }

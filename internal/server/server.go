@@ -126,7 +126,7 @@ func New(addr string, webFS fs.FS, allowConfigEdit bool, ka *keepalive.KeepAlive
 		scheduler:       scheduleRunner,
 		revocationStore: revocationStore,
 	}
-	if local != nil {
+	if local != nil && !local.InsecureLocal {
 		server.httpServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if workerEndpoint(r.URL.Path) {
 				http.NotFound(w, r)

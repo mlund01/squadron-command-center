@@ -83,11 +83,15 @@ The Compose file starts a local PostgreSQL instance with development-only
 credentials; replace those before exposing it beyond your machine.
 The local UI and worker endpoint are both at `http://localhost:8080` when
 `COMMAND_CENTER_ALLOW_INSECURE_LOCAL_WORKER=true`. Compose publishes that port
-on `127.0.0.1` only. Create a workspace and open **Connect runner**. Run
+on `127.0.0.1` only. Create a workspace and open its **Settings** page. Run
 `squadron engage` in your project, enter the displayed worker URL, and copy the
 worker-generated pairing code into Command Center. Return to the terminal and
 press Enter. Command Center stores only a digest of the code and binds the
 worker's public signing key to the workspace. The code expires after 10 minutes.
+
+Use the workspace **Connections** page to inspect plugin and MCP tools. For a
+local plugin, open its connection and select **View local source** to browse its
+files and expand the source viewer to full screen.
 
 This HTTP override is for a worker and Command Center on the same machine.
 Deployments use HTTPS/WSS by default. A private CA can be supplied with

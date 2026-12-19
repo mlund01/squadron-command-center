@@ -25,7 +25,7 @@ export function WorkspacePage() {
     <div>
       <PageHeader description="Manage the repository and Squadron runner connected to this workspace." eyebrow={workspace.name} title="Workspace" />
       <div className="grid gap-4 lg:grid-cols-2">
-        <RunnerConnectionCard workspace={workspace} />
+        <RunnerConnectionCard key={workspace.id} workspace={workspace} />
         <Card>
           <CardHeader>
             <div className="flex items-start justify-between gap-3">
