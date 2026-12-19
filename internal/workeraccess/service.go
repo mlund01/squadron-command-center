@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -23,9 +24,11 @@ type Service struct {
 	publicURL string
 }
 
-func NewService(store IdentityStore, masterKey []byte, publicURL string) (*Service, error) {
+func NewService(store IdentityStore, masterKey []byte, publicURL string, allowInsecureLocal ...bool) (*Service, error) {
 	publicURL = strings.TrimRight(publicURL, "/")
-	if !strings.HasPrefix(publicURL, "https://") {
+	u, parseErr := url.Parse(publicURL)
+	local := parseErr == nil && u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")
+	if !strings.HasPrefix(publicURL, "https://") && !(len(allowInsecureLocal) > 0 && allowInsecureLocal[0] && local) {
 		return nil, errors.New("worker access requires an HTTPS public URL")
 	}
 	issuer, err := NewIssuer(masterKey, publicURL)

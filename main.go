@@ -98,15 +98,18 @@ func main() {
 		authProv.SetServicePrincipalStore(controlStore)
 	}
 
-	var localWorkerTLS *server.LocalWorkerTLS
+	var localWorkerEndpoint *server.LocalWorkerEndpoint
 	if deploymentCfg.LocalWorkerTLSDir != "" {
 		certificate, certPEM, err := localtls.LoadOrCreate(deploymentCfg.LocalWorkerTLSDir)
 		if err != nil {
 			log.Fatalf("Local worker TLS: %v", err)
 		}
-		localWorkerTLS = &server.LocalWorkerTLS{URL: deploymentCfg.LocalWorkerTLSURL, Addr: deploymentCfg.LocalWorkerTLSAddr, Certificate: certificate, CertificatePEM: certPEM}
+		localWorkerEndpoint = &server.LocalWorkerEndpoint{URL: deploymentCfg.LocalWorkerTLSURL, Addr: deploymentCfg.LocalWorkerTLSAddr, Certificate: certificate, CertificatePEM: certPEM}
 	}
-	srv, err := server.New(*addr, webFS, !*disableConfigEdit, ka, authProv, deploymentCfg.PublicURL, controlStore, deploymentCfg.MasterKey, localWorkerTLS)
+	if deploymentCfg.AllowInsecureLocalWorker {
+		localWorkerEndpoint = &server.LocalWorkerEndpoint{URL: deploymentCfg.PublicURL, InsecureLocal: true}
+	}
+	srv, err := server.New(*addr, webFS, !*disableConfigEdit, ka, authProv, deploymentCfg.PublicURL, controlStore, deploymentCfg.MasterKey, localWorkerEndpoint)
 	if err != nil {
 		log.Fatalf("Failed to create server: %v", err)
 	}

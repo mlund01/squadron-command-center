@@ -19,7 +19,8 @@ Command Center validates its deployment contract at boot:
 | `COMMAND_CENTER_MASTER_KEY` | Yes | Hex or base64 encoded key of at least 32 bytes; supplied by your secret manager. |
 | OIDC variables | No | Uses your external identity provider instead of local passwords. |
 | `COMMAND_CENTER_SETUP_TOKEN` | No | Requires this one-time token when claiming the instance through local setup. |
-| `COMMAND_CENTER_LOCAL_WORKER_TLS_DIR` | Local development only | Enables an automatically generated, persistent loopback worker certificate stored in this directory. |
+| `COMMAND_CENTER_ALLOW_INSECURE_LOCAL_WORKER` | Local development only | Set to `true` to allow worker HTTP/WebSocket traffic when the public URL is loopback. Defaults to false. |
+| `COMMAND_CENTER_LOCAL_WORKER_TLS_DIR` | Optional local TLS | Enables a persistent loopback worker certificate if you manage its trust on the worker. |
 | `COMMAND_CENTER_LOCAL_WORKER_TLS_URL` | Local development only | Worker HTTPS origin; defaults to `https://localhost:8443`. |
 | `COMMAND_CENTER_LOCAL_WORKER_TLS_ADDR` | Local development only | Worker TLS listen address; defaults to `127.0.0.1:8443` for a host process. Compose sets `:8443` inside its container and publishes the port only on loopback. |
 
@@ -52,7 +53,7 @@ default `main` branch. A new workspace is available immediately without a
 runner. Its creator receives workspace Admin access, and creation is recorded
 in the audit log. A workspace can have at most one Squadron worker, and each
 worker belongs to exactly one workspace. An administrator can connect the
-runner later with an expiring one-time enrollment code and a worker-held signing key.
+runner later by entering a worker-generated pairing code. The worker keeps its signing key locally.
 
 ### Agent conversations
 
@@ -80,19 +81,17 @@ random key (`openssl rand -hex 32`), then run `docker compose up --build`.
 Open `http://localhost:8080/setup` to claim the first administrator account.
 The Compose file starts a local PostgreSQL instance with development-only
 credentials; replace those before exposing it beyond your machine.
-The local UI stays at `http://localhost:8080`. Compose also starts a separate
-worker-only TLS endpoint at `https://localhost:8443`. Command Center creates a
-self-signed **server certificate** and keeps it in the `command-center-local-tls`
-volume. Select **Connect runner**, copy the one-time local setup, then run
-`squadron engage` in the Squadron project and paste it. The worker pins that
-exact certificate and still checks the server name and expiry; nothing is
-installed in the operating system trust store. Keep the TLS volume across
-restarts. Removing it changes the certificate and requires re-enrolling the
-worker. The development ports are published only on `127.0.0.1`.
+The local UI and worker endpoint are both at `http://localhost:8080` when
+`COMMAND_CENTER_ALLOW_INSECURE_LOCAL_WORKER=true`. Compose publishes that port
+on `127.0.0.1` only. Create a workspace and open **Connect runner**. Run
+`squadron engage` in your project, enter the displayed worker URL, and copy the
+worker-generated pairing code into Command Center. Return to the terminal and
+press Enter. Command Center stores only a digest of the code and binds the
+worker's public signing key to the workspace. The code expires after 10 minutes.
 
-You can still use a trusted HTTPS ingress locally instead of the local worker
-endpoint. For a private CA, configure `SQUADRON_COMMAND_CENTER_CA_FILE` on the
-worker before enrollment.
+This HTTP override is for a worker and Command Center on the same machine.
+Deployments use HTTPS/WSS by default. A private CA can be supplied with
+`SQUADRON_COMMAND_CENTER_CA_FILE` on the worker.
 
 ### Production container
 

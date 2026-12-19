@@ -1,10 +1,8 @@
 import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { GitBranch, Server } from 'lucide-react';
 import { useParams } from 'react-router-dom';
-import { listWorkspaces, provisionWorker } from '@/api/client';
-import type { WorkerEnrollment } from '@/api/client';
-import type { Workspace } from '@/api/types';
+import { listWorkspaces } from '@/api/client';
 import { PageHeader } from '@/components/PageHeader';
 import { RunnerConnectionDialog } from '@/components/RunnerConnectionDialog';
 import { WorkspaceModelProvidersCard } from '@/components/WorkspaceModelProvidersCard';
@@ -15,9 +13,7 @@ import { cn } from '@/lib/utils';
 
 export function WorkspacePage() {
   const { workspaceId } = useParams();
-  const queryClient = useQueryClient();
   const [connectionOpen, setConnectionOpen] = useState(false);
-  const [freshConnection, setFreshConnection] = useState<WorkerEnrollment | null>(null);
   const workspaces = useQuery({
     queryKey: ['workspaces'],
     queryFn: listWorkspaces,
@@ -25,14 +21,6 @@ export function WorkspacePage() {
     refetchIntervalInBackground: false,
   });
   const workspace = workspaces.data?.find((candidate) => candidate.id === workspaceId) ?? null;
-  const provision = useMutation({
-    mutationFn: (target: Workspace) => provisionWorker(target.id),
-    onSuccess: (result) => {
-      setFreshConnection(result);
-      setConnectionOpen(true);
-      queryClient.invalidateQueries({ queryKey: ['workspaces'] });
-    },
-  });
 
   if (workspaces.isLoading) return <p className="text-sm text-muted-foreground">Loading workspace…</p>;
   if (!workspace) return <p className="text-sm text-destructive">Workspace not found.</p>;
@@ -59,9 +47,8 @@ export function WorkspacePage() {
             {workspace.worker && workspace.worker.status !== 'revoked' ? (
               <Button onClick={() => setConnectionOpen(true)} size="sm" variant="outline">Connection details</Button>
             ) : (
-              <Button disabled={provision.isPending} onClick={() => provision.mutate(workspace)} size="sm">{provision.isPending ? 'Provisioning…' : 'Connect runner'}</Button>
+              <Button onClick={() => setConnectionOpen(true)} size="sm">Connect runner</Button>
             )}
-            {provision.isError && <p className="text-xs text-destructive">Unable to provision runner.</p>}
           </CardContent>
         </Card>
         <Card>
@@ -80,8 +67,7 @@ export function WorkspacePage() {
         <WorkspaceVariablesCard workspaceId={workspace.id} />
       </div>
       <RunnerConnectionDialog
-        freshConnection={freshConnection}
-        onOpenChange={(open) => { setConnectionOpen(open); if (!open) setFreshConnection(null); }}
+        onOpenChange={setConnectionOpen}
         open={connectionOpen}
         workspace={workspace}
       />

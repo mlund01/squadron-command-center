@@ -3,8 +3,7 @@ import type { FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FolderGit2, Plus, Server } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { createWorkspace, listWorkspaces, provisionWorker } from '@/api/client';
-import type { WorkerEnrollment } from '@/api/client';
+import { createWorkspace, listWorkspaces } from '@/api/client';
 import type { Workspace } from '@/api/types';
 import { PageHeader } from '@/components/PageHeader';
 import { RunnerConnectionDialog } from '@/components/RunnerConnectionDialog';
@@ -18,25 +17,12 @@ export function WorkspacesPage() {
   const [error, setError] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [connectionWorkspace, setConnectionWorkspace] = useState<Workspace | null>(null);
-  const [freshConnection, setFreshConnection] = useState<WorkerEnrollment | null>(null);
 
   const workspaces = useQuery({
     queryKey: ['workspaces'],
     queryFn: listWorkspaces,
     refetchInterval: 2_000,
     refetchIntervalInBackground: false,
-  });
-
-  const provision = useMutation({
-    mutationFn: (workspace: Workspace) => provisionWorker(workspace.id),
-    onSuccess: (result, workspace) => {
-      setConnectionWorkspace(workspace);
-      setFreshConnection(result);
-      queryClient.invalidateQueries({ queryKey: ['workspaces'] });
-    },
-    onError: (provisionError) => {
-      setError(provisionError instanceof Error ? provisionError.message : 'Unable to provision worker.');
-    },
   });
 
   const create = useMutation({
@@ -46,7 +32,7 @@ export function WorkspacesPage() {
       setShowForm(false);
       queryClient.setQueryData<Workspace[]>(['workspaces'], (current) => [...(current ?? []), workspace]);
       queryClient.invalidateQueries({ queryKey: ['workspaces'] });
-      provision.mutate(workspace);
+      setConnectionWorkspace(workspace);
     },
     onError: (createError) => {
       setError(createError instanceof Error ? createError.message : 'Unable to create workspace.');
@@ -65,14 +51,13 @@ export function WorkspacesPage() {
 
   function connectWorker(workspace: Workspace) {
     setError('');
-    provision.mutate(workspace);
+    setConnectionWorkspace(workspace);
   }
 
   function changeConnectionDialog(open: boolean) {
     if (!open && connectionWorkspace) {
       const workspaceID = connectionWorkspace.id;
       setConnectionWorkspace(null);
-      setFreshConnection(null);
       navigate(`/w/${workspaceID}/settings`);
     }
   }
@@ -166,11 +151,10 @@ export function WorkspacesPage() {
                   <div className="flex gap-2">
                     {(!workspace.worker || workspace.worker.status === 'revoked') && (
                     <Button
-                      disabled={provision.isPending}
                       onClick={() => connectWorker(workspace)}
                       size="sm"
                     >
-                      {provision.isPending ? 'Provisioning…' : 'Connect runner'}
+                      Connect runner
                     </Button>
                     )}
                     <Button onClick={() => navigate(`/w/${workspace.id}`)} size="sm" variant="outline">
@@ -185,10 +169,9 @@ export function WorkspacesPage() {
       )}
 
       <RunnerConnectionDialog
-        freshConnection={freshConnection}
         onOpenChange={changeConnectionDialog}
         open={connectionWorkspace !== null}
-        workspace={connectionWorkspace}
+        workspace={workspaces.data?.find((candidate) => candidate.id === connectionWorkspace?.id) ?? connectionWorkspace}
       />
     </div>
   );

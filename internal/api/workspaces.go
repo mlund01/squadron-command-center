@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -108,7 +107,7 @@ func handleCreateWorkspace(store WorkspaceStore) http.HandlerFunc {
 	}
 }
 
-func handleProvisionWorker(store WorkspaceStore, workerURL string, localWorkerCertPEM ...string) http.HandlerFunc {
+func handleProvisionWorker(store WorkspaceStore, workerURL string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user, ok := currentControlPlaneUser(w, r, store)
 		if !ok {
@@ -118,11 +117,22 @@ func handleProvisionWorker(store WorkspaceStore, workerURL string, localWorkerCe
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "an administrator must enroll a worker"})
 			return
 		}
-		if !strings.HasPrefix(workerURL, "https://") {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "configure an HTTPS Command Center URL before enrolling a worker"})
+		if workerURL == "" {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "configure a worker URL before enrolling a worker"})
 			return
 		}
-		invitation, err := store.CreateWorkerInvitation(r.Context(), r.PathValue("id"), user.ID)
+		var request struct {
+			PairingCode string `json:"pairingCode"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&request); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "pairing code is required"})
+			return
+		}
+		invitation, err := store.RegisterWorkerPairingCode(r.Context(), r.PathValue("id"), strings.TrimSpace(request.PairingCode), user.ID)
+		if errors.Is(err, controlplane.ErrInvalidWorkerInvitation) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid worker pairing code"})
+			return
+		}
 		if errors.Is(err, controlplane.ErrWorkspaceNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "workspace not found"})
 			return
@@ -136,16 +146,26 @@ func handleProvisionWorker(store WorkspaceStore, workerURL string, localWorkerCe
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		result := map[string]any{"enrollmentSecret": invitation.Secret, "expiresAt": invitation.ExpiresAt, "commandCenterURL": websocketURL(workerURL)}
-		if len(localWorkerCertPEM) > 0 && localWorkerCertPEM[0] != "" {
-			bundle, err := json.Marshal(map[string]string{"commandCenterURL": websocketURL(workerURL), "enrollmentSecret": invitation.Secret, "serverCertificate": localWorkerCertPEM[0]})
-			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "unable to prepare enrollment bundle"})
-				return
-			}
-			result["enrollmentBundle"] = "squadron-enroll-v1:" + base64.RawURLEncoding.EncodeToString(bundle)
-		}
+		result := map[string]any{"expiresAt": invitation.ExpiresAt, "commandCenterURL": websocketURL(workerURL)}
 		writeJSON(w, http.StatusCreated, result)
+	}
+}
+
+func handleWorkerConnectionInfo(store WorkspaceStore, workerURL string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		user, ok := currentControlPlaneUser(w, r, store)
+		if !ok {
+			return
+		}
+		if user.Role != controlplane.RoleAdmin {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "an administrator must enroll a worker"})
+			return
+		}
+		if workerURL == "" {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "worker transport is not configured"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"commandCenterURL": websocketURL(workerURL)})
 	}
 }
 

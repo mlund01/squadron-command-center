@@ -10,7 +10,7 @@ import (
 func TestLocalWorkerEndpointSeparatesBrowserAndWorkerRoutes(t *testing.T) {
 	web := fstest.MapFS{"index.html": {Data: []byte("app")}}
 	server, err := New("127.0.0.1:0", web, false, nil, nil, "http://localhost:8080", nil, nil,
-		&LocalWorkerTLS{URL: "https://localhost:8443", Addr: "127.0.0.1:0"})
+		&LocalWorkerEndpoint{URL: "https://localhost:8443", Addr: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatal(err)
 	}

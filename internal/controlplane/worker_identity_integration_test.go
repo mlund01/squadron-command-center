@@ -3,6 +3,8 @@ package controlplane
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"net/url"
 	"os"
@@ -54,7 +56,7 @@ func TestWorkerEnrollmentPersistsAndRevokes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	invitation, err := store.CreateWorkerInvitation(ctx, workspace.ID)
+	invitation, err := registerTestPairingCode(ctx, store, workspace.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +83,7 @@ func TestWorkerEnrollmentPersistsAndRevokes(t *testing.T) {
 	if _, err := store.RedeemWorkerInvitation(ctx, invitation.Secret, uuid.NewString(), public); !errors.Is(err, ErrUsedWorkerInvitation) {
 		t.Fatalf("second redemption: %v", err)
 	}
-	if _, err := store.CreateWorkerInvitation(ctx, workspace.ID); !errors.Is(err, ErrWorkerAlreadyProvisioned) {
+	if _, err := registerTestPairingCode(ctx, store, workspace.ID); !errors.Is(err, ErrWorkerAlreadyProvisioned) {
 		t.Fatalf("second worker invitation: %v", err)
 	}
 	listener, err := adminPool.Acquire(ctx)
@@ -106,7 +108,7 @@ func TestWorkerEnrollmentPersistsAndRevokes(t *testing.T) {
 	if err := store.TouchWorkspaceWorker(ctx, workspace.ID); !errors.Is(err, ErrWorkerNotFound) {
 		t.Fatalf("revoked worker heartbeat: %v", err)
 	}
-	replacement, err := store.CreateWorkerInvitation(ctx, workspace.ID)
+	replacement, err := registerTestPairingCode(ctx, store, workspace.ID)
 	if err != nil || replacement.Secret == invitation.Secret {
 		t.Fatalf("replacement invitation: %#v %v", replacement, err)
 	}
@@ -114,7 +116,7 @@ func TestWorkerEnrollmentPersistsAndRevokes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	concurrentInvitation, err := store.CreateWorkerInvitation(ctx, concurrentWorkspace.ID)
+	concurrentInvitation, err := registerTestPairingCode(ctx, store, concurrentWorkspace.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,4 +150,12 @@ func TestWorkerEnrollmentPersistsAndRevokes(t *testing.T) {
 	if secondResult != nil && !errors.Is(secondResult, ErrUsedWorkerInvitation) {
 		t.Fatalf("unexpected loser error: %v", secondResult)
 	}
+}
+
+func registerTestPairingCode(ctx context.Context, store *Store, workspaceID string) (WorkerInvitation, error) {
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return WorkerInvitation{}, err
+	}
+	return store.RegisterWorkerPairingCode(ctx, workspaceID, base64.RawURLEncoding.EncodeToString(secret))
 }

@@ -60,6 +60,12 @@ func TestWorkerProofFlowAndRevocation(t *testing.T) {
 	if _, err := NewService(store, []byte("01234567890123456789012345678901"), "http://command.example.com"); err == nil {
 		t.Fatal("plaintext worker service accepted")
 	}
+	if _, err := NewService(store, []byte("01234567890123456789012345678901"), "http://command.example.com", true); err == nil {
+		t.Fatal("remote plaintext worker service accepted with local override")
+	}
+	if _, err := NewService(store, []byte("01234567890123456789012345678901"), "http://localhost:8080", true); err != nil {
+		t.Fatalf("explicit local worker override rejected: %v", err)
+	}
 	endpoint := "https://command.example.com/internal/worker/token"
 	assertion, err := workeridentity.SignClientAssertion(key, "worker-1", endpoint, now)
 	if err != nil {

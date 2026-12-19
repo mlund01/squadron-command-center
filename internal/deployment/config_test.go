@@ -96,6 +96,27 @@ func TestLoadFromEnvAllowsLoopbackHTTP(t *testing.T) {
 	}
 }
 
+func TestInsecureWorkerOverrideIsLocalOnly(t *testing.T) {
+	t.Setenv("COMMAND_CENTER_MODE", ModeControlPlane)
+	t.Setenv("COMMAND_CENTER_DATABASE_URL", "postgres://user:pass@localhost:5432/command_center")
+	t.Setenv("COMMAND_CENTER_MASTER_KEY", hex.EncodeToString(make([]byte, 32)))
+	t.Setenv("COMMAND_CENTER_ALLOW_INSECURE_LOCAL_WORKER", "true")
+	t.Setenv("COMMAND_CENTER_PUBLIC_URL", "http://localhost:8080")
+	cfg, err := LoadFromEnv()
+	if err != nil || !cfg.AllowInsecureLocalWorker {
+		t.Fatalf("local override: %#v, %v", cfg, err)
+	}
+	t.Setenv("COMMAND_CENTER_PUBLIC_URL", "https://command.example.com")
+	if _, err := LoadFromEnv(); err == nil {
+		t.Fatal("accepted insecure worker override for remote deployment")
+	}
+	t.Setenv("COMMAND_CENTER_PUBLIC_URL", "http://localhost:8080")
+	t.Setenv("COMMAND_CENTER_LOCAL_WORKER_TLS_DIR", t.TempDir())
+	if _, err := LoadFromEnv(); err == nil {
+		t.Fatal("accepted simultaneous local TLS and HTTP worker modes")
+	}
+}
+
 func TestLocalWorkerTLSIsLoopbackOnly(t *testing.T) {
 	t.Setenv("COMMAND_CENTER_MODE", ModeControlPlane)
 	t.Setenv("COMMAND_CENTER_PUBLIC_URL", "http://localhost:8080")

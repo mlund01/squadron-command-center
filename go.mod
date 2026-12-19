@@ -9,7 +9,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/mark3labs/mcp-go v0.46.0
-	github.com/mlund01/squadron-wire v0.0.44-0.20261218152707-b7f4704910b6
+	github.com/mlund01/squadron-wire v0.0.44-0.20261219015512-32618e306358
 	github.com/onsi/ginkgo/v2 v2.28.1
 	github.com/onsi/gomega v1.39.1
 	github.com/robfig/cron/v3 v3.0.1

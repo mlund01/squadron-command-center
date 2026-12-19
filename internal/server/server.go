@@ -30,13 +30,13 @@ type Server struct {
 	revocationCancel  context.CancelFunc
 }
 
-// LocalWorkerTLS is an opt-in loopback endpoint for development. Its server
-// certificate is pinned by the worker instead of installed in the OS trust store.
-type LocalWorkerTLS struct {
+// LocalWorkerEndpoint selects the optional loopback worker transport.
+type LocalWorkerEndpoint struct {
 	URL            string
 	Addr           string
 	Certificate    tls.Certificate
 	CertificatePEM string
+	InsecureLocal  bool
 }
 
 // New creates a new Server listening on the given address.
@@ -44,10 +44,10 @@ type LocalWorkerTLS struct {
 // ka is an optional KeepAlive for managed lifecycle (nil to disable).
 // authProv is an optional OIDC auth provider; when non-nil, all non-/ws
 // traffic is gated behind a login cookie.
-func New(addr string, webFS fs.FS, allowConfigEdit bool, ka *keepalive.KeepAlive, authProv *auth.Provider, publicURL string, controlStore *controlplane.Store, masterKey []byte, localTLS ...*LocalWorkerTLS) (*Server, error) {
-	var local *LocalWorkerTLS
-	if len(localTLS) > 0 {
-		local = localTLS[0]
+func New(addr string, webFS fs.FS, allowConfigEdit bool, ka *keepalive.KeepAlive, authProv *auth.Provider, publicURL string, controlStore *controlplane.Store, masterKey []byte, localEndpoint ...*LocalWorkerEndpoint) (*Server, error) {
+	var local *LocalWorkerEndpoint
+	if len(localEndpoint) > 0 {
+		local = localEndpoint[0]
 	}
 	workerURL := publicURL
 	if local != nil {
@@ -57,26 +57,23 @@ func New(addr string, webFS fs.FS, allowConfigEdit bool, ka *keepalive.KeepAlive
 	var workerAccess *workeraccess.Service
 	if controlStore != nil {
 		h = hub.New(allowConfigEdit, controlStore)
-		if strings.HasPrefix(workerURL, "https://") {
+		if strings.HasPrefix(workerURL, "https://") || (local != nil && local.InsecureLocal) {
 			var err error
-			workerAccess, err = workeraccess.NewService(controlStore, masterKey, workerURL)
+			workerAccess, err = workeraccess.NewService(controlStore, masterKey, workerURL, local != nil && local.InsecureLocal)
 			if err != nil {
 				return nil, fmt.Errorf("worker access: %w", err)
 			}
 			h.SetWorkerAccess(workerAccess)
 		} else {
 			h.RejectWorkerConnections()
+			workerURL = ""
 		}
 	}
 
 	// Inner mux: API + SPA + (if enabled) auth endpoints. This is what gets
 	// wrapped by the auth middleware.
 	innerMux := http.NewServeMux()
-	localCertPEM := ""
-	if local != nil {
-		localCertPEM = local.CertificatePEM
-	}
-	api.RegisterRoutes(innerMux, h, ka, publicURL, controlStore, workerURL, localCertPEM)
+	api.RegisterRoutes(innerMux, h, ka, publicURL, controlStore, workerURL)
 	fileServer := http.FileServer(http.FS(webFS))
 	innerMux.HandleFunc("/", spaFallback(webFS, fileServer))
 

@@ -2,7 +2,6 @@ package controlplane
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -37,18 +36,13 @@ type WorkerIdentity struct {
 	Epoch       int64
 }
 
-func NewWorkerInvitationSecret() (string, error) {
-	secret := make([]byte, 32)
-	if _, err := rand.Read(secret); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(secret), nil
-}
-
-func (s *Store) CreateWorkerInvitation(ctx context.Context, workspaceID string, actorIDs ...string) (WorkerInvitation, error) {
-	secret, err := NewWorkerInvitationSecret()
-	if err != nil {
-		return WorkerInvitation{}, err
+// RegisterWorkerPairingCode stores only a digest of a code generated on the
+// worker. Require 256 bits of entropy so an exposed local HTTP listener does
+// not turn the pairing endpoint into an online guessing target.
+func (s *Store) RegisterWorkerPairingCode(ctx context.Context, workspaceID, secret string, actorIDs ...string) (WorkerInvitation, error) {
+	decoded, err := base64.RawURLEncoding.DecodeString(secret)
+	if err != nil || len(decoded) != 32 {
+		return WorkerInvitation{}, ErrInvalidWorkerInvitation
 	}
 	digest := sha256.Sum256([]byte(secret))
 	tx, err := s.pool.Begin(ctx)

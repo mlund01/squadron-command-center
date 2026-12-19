@@ -23,10 +23,8 @@ async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export interface WorkerEnrollment {
-  enrollmentSecret: string;
   expiresAt: string;
   commandCenterURL: string;
-  enrollmentBundle?: string;
 }
 
 export interface CurrentUser {
@@ -99,9 +97,14 @@ export function createWorkspace(name: string, repositoryUrl: string): Promise<Wo
   });
 }
 
-export function provisionWorker(workspaceId: string): Promise<WorkerEnrollment> {
+export function workerConnectionInfo(workspaceId: string): Promise<{ commandCenterURL: string }> {
+  return fetchJSON(`/workspaces/${workspaceId}/worker-enrollment`);
+}
+
+export function provisionWorker(workspaceId: string, pairingCode: string): Promise<WorkerEnrollment> {
   return fetchJSON<WorkerEnrollment>(`/workspaces/${workspaceId}/worker-enrollment`, {
     method: 'POST',
+    body: JSON.stringify({ pairingCode }),
   });
 }
 
