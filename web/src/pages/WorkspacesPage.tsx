@@ -46,7 +46,7 @@ export function WorkspacesPage() {
       setShowForm(false);
       queryClient.setQueryData<Workspace[]>(['workspaces'], (current) => [...(current ?? []), workspace]);
       queryClient.invalidateQueries({ queryKey: ['workspaces'] });
-      navigate(`/w/${workspace.id}`);
+      provision.mutate(workspace);
     },
     onError: (createError) => {
       setError(createError instanceof Error ? createError.message : 'Unable to create workspace.');
@@ -73,7 +73,7 @@ export function WorkspacesPage() {
       const workspaceID = connectionWorkspace.id;
       setConnectionWorkspace(null);
       setFreshConnection(null);
-      navigate(`/w/${workspaceID}`);
+      navigate(`/w/${workspaceID}/settings`);
     }
   }
 
@@ -103,7 +103,7 @@ export function WorkspacesPage() {
         <Card className="mb-6">
           <CardHeader>
             <CardTitle>Create workspace</CardTitle>
-            <CardDescription>Connect a repository now, or add one later.</CardDescription>
+            <CardDescription>Connect a repository now, or add one later. Runner setup follows.</CardDescription>
           </CardHeader>
           <CardContent>
             <form className="grid gap-4 sm:grid-cols-2" onSubmit={submit}>
