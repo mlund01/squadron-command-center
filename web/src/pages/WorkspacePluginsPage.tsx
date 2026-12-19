@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Braces, Check, ChevronDown, File, FolderCode, Maximize2, Minimize2, Plug } from 'lucide-react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { getLocalPluginFile, getWorkspaceConfig, listLocalPluginFiles, listWorkspaces } from '@/api/client';
 import type { PluginInfo } from '@/api/types';
 import { PageHeader } from '@/components/PageHeader';
@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils';
 const ConfigSourceEditor = lazy(() => import('@/components/ConfigSourceEditor'));
 
 export function WorkspacePluginsPage() {
-  const { workspaceId } = useParams();
+  const { workspaceId, pluginName: routePluginName } = useParams();
   const [pluginName, setPluginName] = useState('');
   const [filePath, setFilePath] = useState('');
   const [expanded, setExpanded] = useState(false);
@@ -27,7 +27,7 @@ export function WorkspacePluginsPage() {
     retry: false,
   });
   const plugins = useMemo(() => localPlugins(snapshot.data?.config.plugins ?? []), [snapshot.data?.config.plugins]);
-  const selectedPlugin = plugins.find((plugin) => plugin.name === pluginName) ?? plugins[0];
+  const selectedPlugin = routePluginName ? plugins.find((plugin) => plugin.name === routePluginName) : plugins.find((plugin) => plugin.name === pluginName) ?? plugins[0];
   const selectedPluginName = selectedPlugin?.name ?? '';
   const files = useQuery({
     queryKey: ['local-plugin-files', workspaceId, selectedPluginName],
@@ -62,15 +62,17 @@ export function WorkspacePluginsPage() {
   return <div>
     <PageHeader
       eyebrow={workspace?.name ?? 'Workspace'}
-      title="Plugins"
-      description="Browse the source of local plugins configured for this workspace. Editing, building, and testing will arrive in the plugin IDE."
+      title={routePluginName ?? 'Plugins'}
+      description={routePluginName ? "Local plugin source and available tools." : "Browse the source of local plugins configured for this workspace."}
     />
+    {routePluginName && <Button asChild className="mb-4" size="sm" variant="outline"><Link to={`/w/${workspaceId}/connections?connection=${encodeURIComponent(`plugin:${routePluginName}`)}`}>Back to connections</Link></Button>}
+    {selectedPlugin && routePluginName && <section className="mb-4 rounded-md border bg-card p-4"><h2 className="text-sm font-semibold">Tools</h2>{selectedPlugin.tools?.length ? <ul className="mt-3 space-y-3">{selectedPlugin.tools.map((tool) => <li key={tool.name}><p className="text-xs font-medium">{tool.name}</p>{tool.description && <p className="mt-1 text-xs text-muted-foreground">{tool.description}</p>}</li>)}</ul> : <p className="mt-2 text-xs text-muted-foreground">No tools reported.</p>}</section>}
     {snapshot.isLoading ? <PageState text="Loading local plugins…" />
       : snapshot.isError ? <PageState text="Connect the workspace runner to inspect local plugins." />
-      : plugins.length === 0 ? <EmptyPlugins connected={Boolean(snapshot.data?.connected)} />
+      : (plugins.length === 0 || !selectedPlugin) ? (routePluginName && snapshot.data?.connected ? <PageState text="This local plugin is not available in the workspace configuration." /> : <EmptyPlugins connected={Boolean(snapshot.data?.connected)} />)
       : <div className={cn('overflow-hidden rounded-md border bg-card', expanded && 'fixed inset-0 z-50 rounded-none border-0 bg-background')}>
         <div className="flex h-12 items-center justify-between gap-3 border-b px-3">
-          <DropdownMenu>
+          {!routePluginName && <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button className="h-8 min-w-44 justify-between gap-3 px-2.5 text-xs" variant="outline">
                 <span className="flex min-w-0 items-center gap-2"><Plug className="size-3.5 shrink-0" /><span className="truncate">{selectedPluginName}</span></span>
@@ -84,7 +86,8 @@ export function WorkspacePluginsPage() {
                 {plugin.name === selectedPluginName && <Check className="size-3.5" />}
               </DropdownMenuItem>)}
             </DropdownMenuContent>
-          </DropdownMenu>
+          </DropdownMenu>}
+          {routePluginName && <span className="text-xs font-medium">Source</span>}
           <Button aria-label={expanded ? 'Exit full screen' : 'View plugin full screen'} className="size-8" onClick={() => setExpanded((value) => !value)} title={expanded ? 'Exit full screen (Esc)' : 'View full screen'} variant="ghost">
             {expanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
           </Button>

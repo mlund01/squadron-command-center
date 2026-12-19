@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, Cable, ChevronRight, CircleCheck, CircleDashed, Loader2, Wrench } from 'lucide-react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { getWorkspaceConfig, listMCPConnectionTools, listWorkspaceConnectionIdentities, listWorkspaces } from '@/api/client';
 import type { ConnectionIdentity, MCPConnectionTools, PluginInfo, ToolInfo } from '@/api/types';
 import { Button } from '@/components/ui/button';
@@ -17,7 +17,16 @@ function isRemoteMCP(connection: PluginInfo) {
 
 export function WorkspaceConnectionsPage() {
   const { workspaceId } = useParams();
-  const [selectedKey, setSelectedKey] = useState('');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const selectedKey = searchParams.get('connection') ?? '';
+  function setSelectedKey(key: string) {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      if (key) next.set('connection', key);
+      else next.delete('connection');
+      return next;
+    });
+  }
   const [selectedIdentityKey, setSelectedIdentityKey] = useState('');
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: listWorkspaces });
   const workspace = workspaces.data?.find((candidate) => candidate.id === workspaceId);
@@ -122,7 +131,7 @@ function ConnectionDialog({ view, onOpenChange, workspaceId, identity }: { view:
           </div>}
           {connection.kind === 'mcp' && view.status === 'unavailable' && <p className="text-xs text-muted-foreground">The server's tools could not be inspected right now. Try again later.</p>}
           {connection.kind === 'mcp' && view.status === 'endpoint_not_found' && <p className="text-xs text-muted-foreground">The configured MCP endpoint returned 404. Check its URL in the workspace configuration.</p>}
-          {connection.kind === 'plugin' && connection.version === 'local' && <Button asChild className="w-full" variant="outline"><Link to={`/w/${workspaceId}/plugins`}><ArrowUpRight />View local source</Link></Button>}
+          {connection.kind === 'plugin' && connection.version === 'local' && <Button asChild className="w-full" variant="outline"><Link to={`/w/${workspaceId}/connections/plugin/${encodeURIComponent(connection.name)}`}><ArrowUpRight />View local source</Link></Button>}
         </div></>}
     </DialogContent>
   </Dialog>;

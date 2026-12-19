@@ -65,6 +65,7 @@ export default function App() {
           <Route path="connections" element={<WorkspaceConnectionsPage />} />
           <Route path="config" element={<WorkspaceConfigPage />} />
           <Route path="plugins" element={<WorkspacePluginsPage />} />
+          <Route path="connections/plugin/:pluginName" element={<WorkspacePluginsPage />} />
           <Route path="settings" element={<WorkspacePage />} />
         </Route>
         <Route path="*" element={<Navigate replace to="/workspaces" />} />
