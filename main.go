@@ -31,6 +31,17 @@ func main() {
 	if err != nil {
 		log.Fatalf("Deployment config: %v", err)
 	}
+	if deploymentCfg.AllowInsecureLocalWorker {
+		addressExplicit := false
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == "addr" {
+				addressExplicit = true
+			}
+		})
+		if !addressExplicit {
+			*addr = "127.0.0.1:8080"
+		}
+	}
 	// Validate the selected auth mode before connecting to the database so a
 	// malformed deployment reports its configuration error first.
 	authCfg, err := auth.LoadFromEnv()

@@ -94,6 +94,11 @@ local plugin, open its connection and select **View local source** to browse its
 files and expand the source viewer to full screen.
 
 This HTTP override is for a worker and Command Center on the same machine.
+When running the server directly, the default listener binds to loopback. If
+you set `-addr` explicitly, use a loopback address such as `127.0.0.1:8080`.
+For Docker, publish the port only on loopback as shown in the Compose file and
+restrict access to the container network. The override checks the configured
+URL, but it does not prevent other hosts from connecting to an exposed listener.
 Deployments use HTTPS/WSS by default. A private CA can be supplied with
 `SQUADRON_COMMAND_CENTER_CA_FILE` on the worker.
 
