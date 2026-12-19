@@ -55,8 +55,8 @@ private key requires revocation and fresh enrollment.
 
 1. The worker receives the workspace worker URL outside HCL. It generates a
    256-bit random pairing code locally and displays it to the operator.
-2. An administrator enters that code in the workspace's **Connect runner**
-   screen. The authenticated, CSRF-protected API stores only its SHA-256 digest,
+2. An administrator enters that code in the **Runner** section of workspace
+   Settings. The authenticated, CSRF-protected API stores only its SHA-256 digest,
    binds it to that workspace, and expires it after 10 minutes. Creation is
    audited and cancels any previous unredeemed code for the workspace.
 3. The operator returns to the worker. The worker generates a P-256 key pair

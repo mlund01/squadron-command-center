@@ -6,7 +6,6 @@ import { useNavigate } from 'react-router-dom';
 import { createWorkspace, listWorkspaces } from '@/api/client';
 import type { Workspace } from '@/api/types';
 import { PageHeader } from '@/components/PageHeader';
-import { RunnerConnectionDialog } from '@/components/RunnerConnectionDialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -16,7 +15,6 @@ export function WorkspacesPage() {
   const queryClient = useQueryClient();
   const [error, setError] = useState('');
   const [showForm, setShowForm] = useState(false);
-  const [connectionWorkspace, setConnectionWorkspace] = useState<Workspace | null>(null);
 
   const workspaces = useQuery({
     queryKey: ['workspaces'],
@@ -32,7 +30,7 @@ export function WorkspacesPage() {
       setShowForm(false);
       queryClient.setQueryData<Workspace[]>(['workspaces'], (current) => [...(current ?? []), workspace]);
       queryClient.invalidateQueries({ queryKey: ['workspaces'] });
-      setConnectionWorkspace(workspace);
+      navigate(`/w/${workspace.id}/settings`);
     },
     onError: (createError) => {
       setError(createError instanceof Error ? createError.message : 'Unable to create workspace.');
@@ -47,19 +45,6 @@ export function WorkspacesPage() {
       name: String(form.get('name') ?? ''),
       repositoryUrl: String(form.get('repositoryUrl') ?? ''),
     });
-  }
-
-  function connectWorker(workspace: Workspace) {
-    setError('');
-    setConnectionWorkspace(workspace);
-  }
-
-  function changeConnectionDialog(open: boolean) {
-    if (!open && connectionWorkspace) {
-      const workspaceID = connectionWorkspace.id;
-      setConnectionWorkspace(null);
-      navigate(`/w/${workspaceID}/settings`);
-    }
   }
 
   if (workspaces.isLoading) {
@@ -88,7 +73,7 @@ export function WorkspacesPage() {
         <Card className="mb-6">
           <CardHeader>
             <CardTitle>Create workspace</CardTitle>
-            <CardDescription>Connect a repository now, or add one later. Runner setup follows.</CardDescription>
+            <CardDescription>Connect a repository now, or add one later. Set up the runner in workspace settings.</CardDescription>
           </CardHeader>
           <CardContent>
             <form className="grid gap-4 sm:grid-cols-2" onSubmit={submit}>
@@ -151,7 +136,7 @@ export function WorkspacesPage() {
                   <div className="flex gap-2">
                     {(!workspace.worker || workspace.worker.status === 'revoked') && (
                     <Button
-                      onClick={() => connectWorker(workspace)}
+                      onClick={() => navigate(`/w/${workspace.id}/settings`)}
                       size="sm"
                     >
                       Connect runner
@@ -168,11 +153,6 @@ export function WorkspacesPage() {
         </div>
       )}
 
-      <RunnerConnectionDialog
-        onOpenChange={changeConnectionDialog}
-        open={connectionWorkspace !== null}
-        workspace={workspaces.data?.find((candidate) => candidate.id === connectionWorkspace?.id) ?? connectionWorkspace}
-      />
     </div>
   );
 }

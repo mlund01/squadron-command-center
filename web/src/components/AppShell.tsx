@@ -141,7 +141,7 @@ export function AppShell({ context }: { context: AppContext }) {
         </div>
       </main>
 
-      {context === 'workspace' && workspace && workspace.worker?.status !== 'connected' && <WorkspaceOfflineNotice workspace={workspace} />}
+      {context === 'workspace' && workspace && workspace.worker?.status !== 'connected' && location.pathname !== `/w/${workspace.id}/settings` && <WorkspaceOfflineNotice workspace={workspace} />}
       {user.data && <ConnectorAuthorizationNotice />}
     </div>
   );
