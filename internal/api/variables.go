@@ -12,7 +12,7 @@ import (
 
 type WorkspaceVariableStore interface {
 	ListWorkspaceVariables(context.Context, string) ([]controlplane.WorkspaceVariable, error)
-	WorkspaceVariablesForRunner(context.Context, string) (map[string]string, error)
+	WorkspaceVariablesForRunner(context.Context, string) (map[string]controlplane.RunnerVariable, error)
 	SetWorkspaceVariable(context.Context, controlplane.User, string, string, string, bool) error
 	DeleteWorkspaceVariable(context.Context, controlplane.User, string, string) error
 	RevealWorkspaceVariable(context.Context, controlplane.User, string, string) (string, error)
@@ -112,7 +112,7 @@ func pushWorkspaceVariables(ctx context.Context, h *hub.Hub, store WorkspaceVari
 	if instance == nil || !instance.Connected {
 		return
 	}
-	envelope, err := protocol.NewEvent("sync_variables", map[string]any{"values": values})
+	envelope, err := protocol.NewEvent(protocol.TypeSyncVariables, &protocol.SyncVariablesPayload{Values: values})
 	if err == nil {
 		_ = h.SendMessage(instance.ID, envelope)
 	}

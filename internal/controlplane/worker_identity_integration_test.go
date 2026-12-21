@@ -56,6 +56,20 @@ func TestWorkerEnrollmentPersistsAndRevokes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	actor := User{ID: admin.ID, Email: admin.Email, Name: admin.Name, Role: RoleAdmin}
+	if err := store.SetWorkspaceVariable(ctx, actor, workspace.ID, "test_secret", "private value", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetWorkspaceVariable(ctx, actor, workspace.ID, "test_region", "west", false); err != nil {
+		t.Fatal(err)
+	}
+	values, err := store.WorkspaceVariablesForRunner(ctx, workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if values["test_secret"] != (RunnerVariable{Value: "private value", Secret: true}) || values["test_region"] != (RunnerVariable{Value: "west", Secret: false}) {
+		t.Fatal("runner snapshot did not preserve variable values and sensitivity")
+	}
 	invitation, err := registerTestPairingCode(ctx, store, workspace.ID)
 	if err != nil {
 		t.Fatal(err)

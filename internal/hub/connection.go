@@ -569,20 +569,7 @@ func (c *Connection) handleRegister(env *protocol.Envelope) {
 		payload.InstanceName = c.workspaceID
 	}
 	if c.hub.workerAccess != nil {
-		valid := false
-		proofCapability := false
-		for _, version := range payload.SupportedProtocolVersions {
-			if version == 1 {
-				valid = true
-				break
-			}
-		}
-		for _, capability := range payload.Capabilities {
-			if capability == "worker-dpop" {
-				proofCapability = true
-			}
-		}
-		if !valid || !proofCapability {
+		if !supportsProtectedVariables(payload.SupportedProtocolVersions, payload.Capabilities) {
 			ack, _ := protocol.NewResponse(env.RequestID, protocol.TypeRegisterAck, &protocol.RegisterAckPayload{Accepted: false, Reason: "unsupported worker protocol"})
 			c.Send(ack)
 			return
@@ -614,10 +601,22 @@ func (c *Connection) handleRegister(env *protocol.Envelope) {
 	c.Send(subEnv)
 }
 
+func supportsProtectedVariables(versions []int, capabilities []string) bool {
+	versionSupported, proofSupported, variablesSupported := false, false, false
+	for _, version := range versions {
+		versionSupported = versionSupported || version == 1
+	}
+	for _, capability := range capabilities {
+		proofSupported = proofSupported || capability == "worker-dpop"
+		variablesSupported = variablesSupported || capability == "sensitive-variables-v1"
+	}
+	return versionSupported && proofSupported && variablesSupported
+}
+
 func enabledWorkerCapabilities(offered []string) []string {
 	var enabled []string
 	for _, capability := range offered {
-		if capability == "worker-dpop" || capability == "mcp-broker" {
+		if capability == "worker-dpop" || capability == "mcp-broker" || capability == "sensitive-variables-v1" {
 			enabled = append(enabled, capability)
 		}
 	}
@@ -663,7 +662,7 @@ func (c *Connection) syncWorkspaceVariables() {
 		log.Printf("load workspace variables: %v", err)
 		return
 	}
-	envelope, err := protocol.NewEvent("sync_variables", map[string]any{"values": values})
+	envelope, err := protocol.NewEvent(protocol.TypeSyncVariables, &protocol.SyncVariablesPayload{Values: values})
 	if err != nil {
 		log.Printf("encode workspace variables: %v", err)
 		return

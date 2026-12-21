@@ -112,7 +112,7 @@ func registerInstance(t *testing.T, ws *websocket.Conn, name string) string {
 		InstanceName:              name,
 		Version:                   "1.0.0",
 		SupportedProtocolVersions: []int{1},
-		Capabilities:              []string{"worker-dpop"},
+		Capabilities:              []string{"worker-dpop", "sensitive-variables-v1"},
 		Config: protocol.InstanceConfig{
 			Models: []protocol.ModelInfo{
 				{Name: "test-model", Provider: "openai", Model: "gpt-4"},

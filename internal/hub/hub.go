@@ -40,7 +40,7 @@ type WorkerStore interface {
 }
 
 type workspaceVariableStore interface {
-	WorkspaceVariablesForRunner(context.Context, string) (map[string]string, error)
+	WorkspaceVariablesForRunner(context.Context, string) (map[string]controlplane.RunnerVariable, error)
 }
 
 type workspaceModelConnectionStore interface {

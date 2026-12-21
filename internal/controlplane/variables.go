@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/mlund01/squadron-wire/protocol"
 )
 
 var variableNamePattern = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
@@ -46,24 +47,27 @@ func (s *Store) ListWorkspaceVariables(ctx context.Context, workspaceID string) 
 	return result, rows.Err()
 }
 
-func (s *Store) WorkspaceVariablesForRunner(ctx context.Context, workspaceID string) (map[string]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT name, value_ciphertext FROM workspace_variables WHERE workspace_id=$1`, workspaceID)
+type RunnerVariable = protocol.WorkspaceRuntimeVariable
+
+func (s *Store) WorkspaceVariablesForRunner(ctx context.Context, workspaceID string) (map[string]RunnerVariable, error) {
+	rows, err := s.pool.Query(ctx, `SELECT name, value_ciphertext, secret FROM workspace_variables WHERE workspace_id=$1`, workspaceID)
 	if err != nil {
 		return nil, fmt.Errorf("load workspace variables: %w", err)
 	}
 	defer rows.Close()
-	result := make(map[string]string)
+	result := make(map[string]RunnerVariable)
 	for rows.Next() {
 		var name string
 		var ciphertext []byte
-		if err := rows.Scan(&name, &ciphertext); err != nil {
+		var secret bool
+		if err := rows.Scan(&name, &ciphertext, &secret); err != nil {
 			return nil, fmt.Errorf("scan workspace variable: %w", err)
 		}
 		value, err := s.variableCipher.Decrypt(workspaceID, name, ciphertext)
 		if err != nil {
 			return nil, err
 		}
-		result[name] = value
+		result[name] = RunnerVariable{Value: value, Secret: secret}
 	}
 	return result, rows.Err()
 }
