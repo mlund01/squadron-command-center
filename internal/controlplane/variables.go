@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/mlund01/squadron-wire/protocol"
+	"github.com/mlund01/squadron-wire/v2/protocol"
 )
 
 var variableNamePattern = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)

@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mlund01/squadron-wire/protocol"
+	"github.com/mlund01/squadron-wire/v2/protocol"
 )
 
 // InstanceState represents the current state of a squadron instance.

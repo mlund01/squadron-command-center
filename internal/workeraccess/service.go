@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"commander/internal/controlplane"
-	"github.com/mlund01/squadron-wire/workeridentity"
+	"github.com/mlund01/squadron-wire/v2/workeridentity"
 )
 
 type IdentityStore interface {

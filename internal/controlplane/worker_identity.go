@@ -12,7 +12,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/mlund01/squadron-wire/workeridentity"
+	"github.com/mlund01/squadron-wire/v2/workeridentity"
 )
 
 const WorkerInvitationLifetime = 10 * time.Minute

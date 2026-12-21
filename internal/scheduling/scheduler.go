@@ -13,7 +13,7 @@ import (
 	"commander/internal/hub"
 	"commander/internal/mcptools"
 	"github.com/mark3labs/mcp-go/client/transport"
-	"github.com/mlund01/squadron-wire/protocol"
+	"github.com/mlund01/squadron-wire/v2/protocol"
 	"github.com/robfig/cron/v3"
 )
 

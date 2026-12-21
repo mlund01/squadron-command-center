@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"commander/internal/controlplane"
-	"github.com/mlund01/squadron-wire/protocol"
+	"github.com/mlund01/squadron-wire/v2/protocol"
 )
 
 func TestMergeWorkspaceVariablesIncludesDeclarationsAndProtectsSecrets(t *testing.T) {

@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/mlund01/squadron-wire/protocol"
-	"github.com/mlund01/squadron-wire/workeridentity"
+	"github.com/mlund01/squadron-wire/v2/protocol"
+	"github.com/mlund01/squadron-wire/v2/workeridentity"
 
 	"commander/internal/controlplane"
 	"commander/internal/hub"

@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"commander/internal/hub"
-	"github.com/mlund01/squadron-wire/protocol"
+	"github.com/mlund01/squadron-wire/v2/protocol"
 )
 
 type missionDefinitionRequest struct {

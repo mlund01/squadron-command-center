@@ -11,7 +11,7 @@ import (
 
 	"commander/internal/controlplane"
 	"github.com/go-jose/go-jose/v4"
-	"github.com/mlund01/squadron-wire/workeridentity"
+	"github.com/mlund01/squadron-wire/v2/workeridentity"
 )
 
 type enrollmentErrorStore struct{ err error }

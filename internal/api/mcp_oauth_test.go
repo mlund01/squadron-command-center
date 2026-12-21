@@ -14,7 +14,7 @@ import (
 	"commander/internal/auth"
 	"commander/internal/controlplane"
 	"commander/internal/hub"
-	"github.com/mlund01/squadron-wire/protocol"
+	"github.com/mlund01/squadron-wire/v2/protocol"
 )
 
 type oauthTestTransport func(*http.Request) (*http.Response, error)

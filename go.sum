@@ -57,6 +57,8 @@ github.com/mlund01/squadron-wire v0.0.44-0.20261219015512-32618e306358 h1:irWdng
 github.com/mlund01/squadron-wire v0.0.44-0.20261219015512-32618e306358/go.mod h1:hlm7bPg/dHlV5drugBy/yoc2MByoJz8gCxYc4PFroFw=
 github.com/mlund01/squadron-wire v0.0.44-0.20261221050439-41087118dc3f h1:O4kynkrZcx7gIopy+KUKLODmdENT3Nd6IDfjD4cwBjY=
 github.com/mlund01/squadron-wire v0.0.44-0.20261221050439-41087118dc3f/go.mod h1:hlm7bPg/dHlV5drugBy/yoc2MByoJz8gCxYc4PFroFw=
+github.com/mlund01/squadron-wire/v2 v2.0.0-20261221174631-ba0642d3d257 h1:5utjR+sWnCIypJXAhvBsBvXp0ttPKbEqlqynWp2f+4s=
+github.com/mlund01/squadron-wire/v2 v2.0.0-20261221174631-ba0642d3d257/go.mod h1:jaZV8rppx0FQ58Oh49qJuQetYoUbjXGguDA6Fvqnakw=
 github.com/onsi/ginkgo/v2 v2.28.1 h1:S4hj+HbZp40fNKuLUQOYLDgZLwNUVn19N3Atb98NCyI=
 github.com/onsi/ginkgo/v2 v2.28.1/go.mod h1:CLtbVInNckU3/+gC8LzkGUb9oF+e8W8TdUsxPwvdOgE=
 github.com/onsi/gomega v1.39.1 h1:1IJLAad4zjPn2PsnhH70V4DKRFlrCzGBNrNaru+Vf28=

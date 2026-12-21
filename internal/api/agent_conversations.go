@@ -10,7 +10,7 @@ import (
 	"commander/internal/controlplane"
 	"commander/internal/executionauth"
 	"commander/internal/hub"
-	"github.com/mlund01/squadron-wire/protocol"
+	"github.com/mlund01/squadron-wire/v2/protocol"
 )
 
 // A dedicated protocol message prevents older runners from silently treating

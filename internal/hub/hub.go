@@ -11,7 +11,7 @@ import (
 	"commander/internal/controlplane"
 	"commander/internal/workeraccess"
 	"github.com/gorilla/websocket"
-	"github.com/mlund01/squadron-wire/protocol"
+	"github.com/mlund01/squadron-wire/v2/protocol"
 )
 
 var upgrader = websocket.Upgrader{

@@ -39,6 +39,8 @@ checksum:
   algorithm: sha256
 
 release:
+  # Keep the repository-wide latest endpoint on the legacy release line.
+  make_latest: false
   github:
     owner: mlund01
     name: squadron-command-center

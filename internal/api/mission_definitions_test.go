@@ -10,7 +10,7 @@ import (
 
 	"commander/internal/hub"
 	"github.com/gorilla/websocket"
-	"github.com/mlund01/squadron-wire/protocol"
+	"github.com/mlund01/squadron-wire/v2/protocol"
 )
 
 func TestMissionDefinitionRequiresConnectedRunner(t *testing.T) {
